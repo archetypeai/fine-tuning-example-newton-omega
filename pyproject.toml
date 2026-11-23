@@ -1,5 +1,5 @@
 [project]
-name = "archetypeai-fine-tuning-examples-newton-omega"
+name = "fine-tuning-example-newton-omega"
 version = "0.1.0"
 description = "End-to-end Omega 1.5 head fine-tuning example on the Archetype AI platform (SWaT attack detection)"
 requires-python = ">=3.10"
