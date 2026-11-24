@@ -63,10 +63,10 @@ it and the numbers can shift — check that line before comparing.
 
 The data splits are committed, so there's no prepare step; see
 [Getting the data](#getting-the-data) to regenerate them. Use the same `--split` for a
-run's fine-tune and its inference. The two runs don't
-share any state, so you can run them in parallel terminals. State flows through small
-files in `data/` (`checkpoint_id.txt`, `head_nshot_checkpoint_id.txt`,
-`finetune_window.txt`, `*_inference_job_id.txt`).
+run's fine-tune and its inference. The two runs don't share any state, so you can run
+them in parallel terminals. State flows through small files in `data/`
+(`checkpoint_id.txt`, `head_nshot_checkpoint_id.txt`, `finetune_window.txt`,
+`*_inference_job_id.txt`).
 
 ## Setup
 
