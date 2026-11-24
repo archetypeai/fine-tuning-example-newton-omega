@@ -5,9 +5,9 @@ Create and monitor an Omega fine-tuning job via the canonical fine-tuning API.
 Uses the OpenAI-style fine-tuning service (the same one the Console uses, and the
 Newton/"fusion" example uses):
 
-    POST /v0.6/fine_tuning/jobs            create the job  (model="omega")
-    GET  /v0.6/fine_tuning/jobs/{id}       status
-    GET  /v0.6/fine_tuning/jobs/{id}/events|checkpoints
+    POST /fine-tuning/jobs                 create the job  (model="omega")
+    GET  /fine-tuning/jobs/{id}            status
+    GET  /fine-tuning/jobs/{id}/events|checkpoints
 
 Omega supports two fine-tuning methods, selectable with --method:
 
@@ -36,36 +36,27 @@ import glob
 import json
 import os
 import sys
-import time
 
 import requests
 
-ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
-with open(ENV_PATH) as f:
-    for line in f:
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k, v)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
 
-API_KEY = os.environ["ATAI_API_KEY"]
-API_ENDPOINT = os.environ["ATAI_API_ENDPOINT"].rstrip("/")
-FT = f"{API_ENDPOINT}/v0.6/fine_tuning"
-AUTH = {"Authorization": f"Bearer {API_KEY}"}
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-SUBSET_DIR = os.path.join(DATA_DIR, "subset")
+FT = "/fine-tuning"
+DATA_DIR = str(atai.DATA_DIR)
+SUBSET_DIR = str(atai.SUBSET_DIR)
 CLASSES = ("normal", "attack")
 
 # Must match FILE_SUFFIX used at upload time (platform file_ids are immutable).
-FILE_SUFFIX = os.environ.get("FILE_SUFFIX", "")
+FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
 # Optional reproducibility seed (Denis: omega results vary by seed; pin for repeatability).
 # Default seed 0: in a 5-seed sweep it beat the KNN baseline by the widest margin
 # (macro-F1 0.918 vs 0.796); most seeds win ~0.90-0.92, but a few (e.g. 42) underfit
 # this split. Override with OMEGA_FT_SEED to explore the variance.
-SEED = int(os.environ["OMEGA_FT_SEED"]) if os.environ.get("OMEGA_FT_SEED") else 0
+SEED = int(atai.env("OMEGA_FT_SEED") or 0)
 
 POLL_INTERVAL_SEC = 15
-# v0.6 uses SUCCEEDED; accept the JOS-style terminals too.
+# Success is reported as SUCCEEDED or COMPLETED; accept both.
 TERMINAL = {"SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED", "CANCELED", "STOPPED"}
 SUCCESS = {"SUCCEEDED", "COMPLETED"}
 
@@ -89,7 +80,7 @@ def get_data_columns() -> list:
 
 
 def omega_files(split: str) -> list:
-    """v0.6 Omega n-shot files for a split: one entry per file, class in `label`."""
+    """Omega n-shot files for a split: one entry per file, class in `label`."""
     out = []
     for cls in CLASSES:
         for path in sorted(glob.glob(os.path.join(SUBSET_DIR, f"swat_{cls}_{split}_*.csv"))):
@@ -149,50 +140,12 @@ def build_request(method: str) -> dict:
     }
 
 
-def _get(path: str, params: dict | None = None, attempts: int = 6) -> dict:
-    last = None
-    for i in range(attempts):
-        try:
-            r = requests.get(f"{FT}{path}", headers=AUTH, params=params, timeout=30)
-            if r.status_code >= 500:
-                last = f"{r.status_code} {r.reason}"
-                time.sleep(min(5 * (i + 1), 30)); continue
-            r.raise_for_status()
-            return r.json()
-        except requests.RequestException as e:
-            last = str(e); time.sleep(min(5 * (i + 1), 30))
-    raise RuntimeError(f"GET {path} failed after {attempts} attempts: {last}")
-
-
 def create_job(body: dict) -> dict:
-    r = requests.post(f"{FT}/jobs", headers={**AUTH, "Content-Type": "application/json"},
-                      json=body, timeout=60)
+    r = atai.post(f"{FT}/jobs", body)
     if not r.ok:
         print(f"Job creation failed ({r.status_code}): {r.text}")
         r.raise_for_status()
     return r.json()
-
-
-def watch(job_id: str) -> str:
-    last_status = None
-    seen: set[str] = set()
-    print("\nWatching job progress ...")
-    while True:
-        job = _get(f"/jobs/{job_id}")
-        status = job.get("status")
-        if status != last_status:
-            print(f"[status] {status}")
-            last_status = status
-        # events are newest-first; print unseen oldest-first
-        for e in reversed(_get(f"/jobs/{job_id}/events", {"limit": 100}).get("data", [])):
-            eid = e.get("id") or f"{e.get('created_at')}-{e.get('message')}"
-            if eid in seen:
-                continue
-            seen.add(eid)
-            print(f"  [event][{e.get('level','')}] {e.get('type') or e.get('event_type','')}: {e.get('message','')}")
-        if status in TERMINAL:
-            return status
-        time.sleep(POLL_INTERVAL_SEC)
 
 
 def parse_method() -> str:
@@ -218,9 +171,9 @@ def main() -> None:
     title = ("Omega Head Fine-Tune" if method == "head"
              else "Omega KNN Fine-Tune (stored-vector classifier, no gradient training)")
     print("=" * 60)
-    print(f" {title} via /v0.6/fine_tuning/jobs (SWaT: {', '.join(CLASSES)})")
+    print(f" {title} via /fine-tuning/jobs (SWaT: {', '.join(CLASSES)})")
     print("=" * 60)
-    print(f"  Endpoint: {FT}/jobs")
+    print(f"  Endpoint: {atai.BASE}{FT}/jobs")
     print(f"  Window:   {reader['window_size']} (matched to KNN grid winner) | seed: {SEED}")
     if method == "knn":
         hp = body["method"]["knn"]["hyperparameters"]
@@ -233,18 +186,18 @@ def main() -> None:
     except requests.HTTPError:
         if method == "knn":
             print("Hint: --method knn needs the `knn-fine-tuning-omega` pipeline "
-                  "(on Dev since 2026-07-15; it may not be rolled out to this endpoint yet).")
+                  "(it may not be rolled out to this endpoint).")
         sys.exit(1)
     job_id = job["id"]
     print(f"  Job ID:   {job_id}   (fine_tuned_model resolves on success)")
     print(f"  Status:   {job.get('status')}")
 
-    status = watch(job_id)
+    status = atai.watch(f"{FT}/jobs/{job_id}", TERMINAL, POLL_INTERVAL_SEC)
     print(f"\nJob finished with status: {status}")
     if status not in SUCCESS:
         sys.exit(1)
 
-    checkpoints = _get(f"/jobs/{job_id}/checkpoints").get("data", [])
+    checkpoints = atai.list_all(f"{FT}/jobs/{job_id}/checkpoints")
     if not checkpoints:
         print("No checkpoints were produced.")
         sys.exit(1)

@@ -22,45 +22,33 @@ If checkpoint_id is omitted, it is read from the method's data/ file above.
 import csv
 import os
 import sys
-import time
 
-import requests
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
 
-ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
-with open(ENV_PATH) as f:
-    for line in f:
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k, v)
+DATA_DIR = str(atai.DATA_DIR)
 
-API_KEY = os.environ["ATAI_API_KEY"]
-API_ENDPOINT = os.environ["ATAI_API_ENDPOINT"]
-BASE_URL = f"{API_ENDPOINT}/v0.5"
-AUTH = {"Authorization": f"Bearer {API_KEY}"}
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-
-OMEGA_15_BASE_MODEL_PATH = os.environ.get(
+OMEGA_15_BASE_MODEL_PATH = atai.env(
     "OMEGA_15_BASE_MODEL_PATH",
     # Shared marketplace depot — resolves across dev/stage/prod (matches the pipeline default).
     "s3://atai-marketplace-model-depot/omega/1.5/model.pt",
 )
 
 POLL_INTERVAL_SEC = 5
-TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
+TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED", "CANCELED"}
 
 
 import glob
 import json
 
-SUBSET_DIR = os.path.join(DATA_DIR, "subset")
+SUBSET_DIR = str(atai.SUBSET_DIR)
 CLASSES = ("normal", "attack")
 
 # Optional suffix on file_ids — must match FILE_SUFFIX used at upload time.
-FILE_SUFFIX = os.environ.get("FILE_SUFFIX", "")
+FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
 
 # Eval inference step (1 = densest, ~150k windows ≈ 25 min; raise to speed up).
-EVAL_STEP = int(os.environ.get("EVAL_STEP", "1"))
+EVAL_STEP = int(atai.env("EVAL_STEP", "1"))
 
 
 def finetune_window() -> int:
@@ -165,77 +153,18 @@ def make_payload(checkpoint_id: str | None, method: str) -> dict:
         },
     }
     # Pin a specific pipeline version (e.g. a draft not yet published org-wide).
-    pipeline_version = os.environ.get("MSJ_PIPELINE_VERSION")
+    pipeline_version = atai.env("MSJ_PIPELINE_VERSION")
     if pipeline_version:
         payload["pipeline_version"] = pipeline_version
     return payload
 
 
 def create_job(payload: dict) -> dict:
-    resp = requests.post(
-        f"{BASE_URL}/batch/jobs",
-        headers={**AUTH, "Content-Type": "application/json"},
-        json=payload,
-    )
+    resp = atai.post("/batch/jobs", payload)
     if not resp.ok:
         print(f"Job creation failed ({resp.status_code}): {resp.text}")
         resp.raise_for_status()
     return resp.json()
-
-
-def _get_with_retry(url: str, params: dict | None = None, attempts: int = 6) -> dict:
-    # Dev is occasionally flaky (transient 5xx); retry rather than crash the poll loop.
-    last = None
-    for i in range(attempts):
-        try:
-            resp = requests.get(url, headers=AUTH, params=params, timeout=30)
-            if resp.status_code >= 500:
-                last = f"{resp.status_code} {resp.reason}"
-                time.sleep(min(5 * (i + 1), 30))
-                continue
-            resp.raise_for_status()
-            return resp.json()
-        except requests.RequestException as e:
-            last = str(e)
-            time.sleep(min(5 * (i + 1), 30))
-    raise RuntimeError(f"GET {url} failed after {attempts} attempts: {last}")
-
-
-def get_job(job_id: str) -> dict:
-    return _get_with_retry(f"{BASE_URL}/batch/jobs/{job_id}")
-
-
-def list_paginated(job_id: str, kind: str, offset: int) -> dict:
-    return _get_with_retry(f"{BASE_URL}/batch/jobs/{job_id}/{kind}", {"offset": offset, "limit": 100})
-
-
-def watch_job(job_id: str) -> str:
-    last_status = None
-    event_offset = 0
-    progress_offset = 0
-
-    print("\nWatching job progress ...")
-    while True:
-        job = get_job(job_id)
-        status = job["status"]
-        if status != last_status:
-            print(f"[status] {status}")
-            last_status = status
-
-        events = list_paginated(job_id, "events", event_offset).get("events", [])
-        for event in events:
-            print(f"[event][{event.get('level')}] {event.get('event_type')}: {event.get('message') or '-'}")
-        event_offset += len(events)
-
-        progress = list_paginated(job_id, "progress", progress_offset).get("entries", [])
-        for entry in progress:
-            print(f"[progress][{entry.get('kind')} step={entry.get('step')}] {entry.get('message') or '-'}")
-        progress_offset += len(progress)
-
-        if status in TERMINAL_STATUSES:
-            return status
-
-        time.sleep(POLL_INTERVAL_SEC)
 
 
 def main() -> None:
@@ -276,7 +205,7 @@ def main() -> None:
     print("=" * 60)
     print(f" Machine State Inference ({mode})")
     print("=" * 60)
-    print(f"  Endpoint:   {BASE_URL}")
+    print(f"  Endpoint:   {atai.BASE}")
     print(f"  Checkpoint: {checkpoint_id or '(none — base model + KNN)'}")
     print(f"  Inference:  {[f['file_id'] for f in INFERENCE_FILES]}")
 
@@ -285,7 +214,7 @@ def main() -> None:
     print(f"  Job ID:     {job_id}")
     print(f"  Status:     {job['status']}")
 
-    status = watch_job(job_id)
+    status = atai.watch(f"/batch/jobs/{job_id}", TERMINAL_STATUSES, POLL_INTERVAL_SEC)
     print(f"\nJob finished with status: {status}")
     if status != "COMPLETED":
         sys.exit(1)

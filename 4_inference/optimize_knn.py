@@ -22,27 +22,17 @@ import io
 import json
 import os
 import re
+import sys
 import time
 
-import requests
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
 
-ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
-with open(ENV_PATH) as f:
-    for line in f:
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k, v)
-
-API_KEY = os.environ["ATAI_API_KEY"]
-API_ENDPOINT = os.environ["ATAI_API_ENDPOINT"]
-BASE_URL = f"{API_ENDPOINT}/v0.5"
-AUTH = {"Authorization": f"Bearer {API_KEY}"}
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-SUBSET_DIR = os.path.join(DATA_DIR, "subset")
-FILE_SUFFIX = os.environ.get("FILE_SUFFIX", "")
-MSJ_VERSION = os.environ.get("MSJ_PIPELINE_VERSION")
-OMEGA_15_BASE_MODEL_PATH = os.environ.get(
+DATA_DIR = str(atai.DATA_DIR)
+SUBSET_DIR = str(atai.SUBSET_DIR)
+FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
+MSJ_VERSION = atai.env("MSJ_PIPELINE_VERSION")
+OMEGA_15_BASE_MODEL_PATH = atai.env(
     "OMEGA_15_BASE_MODEL_PATH",
     # Shared marketplace depot — resolves across dev/stage/prod (matches the pipeline default).
     "s3://atai-marketplace-model-depot/omega/1.5/model.pt",
@@ -50,7 +40,7 @@ OMEGA_15_BASE_MODEL_PATH = os.environ.get(
 
 CLASSES = ("normal", "attack")
 CLASS_RE = re.compile(r"swat_(normal|attack)_(?:nshot|train|tune|eval)_\d+")
-TERMINAL = {"COMPLETED", "FAILED", "CANCELLED"}
+TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "CANCELED"}
 
 # Grid over window x n_neighbors x metric. `weights` is fixed to uniform: in the
 # batch-examples-swat sweep uniform and distance scored identically (a no-op here),
@@ -102,7 +92,7 @@ def submit(cfg: dict) -> str:
     }
     if MSJ_VERSION:
         payload["pipeline_version"] = MSJ_VERSION
-    resp = requests.post(f"{BASE_URL}/batch/jobs", headers={**AUTH, "Content-Type": "application/json"}, json=payload)
+    resp = atai.post("/batch/jobs", payload)
     if not resp.ok:
         print(f"  submit failed ({resp.status_code}): {resp.text}")
         resp.raise_for_status()
@@ -111,28 +101,21 @@ def submit(cfg: dict) -> str:
 
 def job_status(job_id: str) -> str:
     # Treat a missing/deleted job as terminal rather than crashing the poll loop.
-    return requests.get(f"{BASE_URL}/batch/jobs/{job_id}", headers=AUTH).json().get("status", "FAILED")
+    try:
+        return atai.get(f"/batch/jobs/{job_id}").get("status", "FAILED")
+    except Exception:
+        return "FAILED"
 
 
 def macro_f1(job_id: str) -> float:
-    outputs = []
-    offset = 0
-    while True:
-        data = requests.get(f"{BASE_URL}/batch/jobs/{job_id}/outputs",
-                            headers=AUTH, params={"limit": 50, "offset": offset}).json()
-        outputs.extend(data["outputs"])
-        if offset + 50 >= data["total"]:
-            break
-        offset += 50
+    outputs = atai.list_all(f"/batch/jobs/{job_id}/outputs")
     confusion = {a: {p: 0 for p in CLASSES} for a in CLASSES}
     for out in outputs:
         m = CLASS_RE.search(out["data"]["filename"])
         if not m:
             continue
         actual = m.group(1)
-        url = out["data"]["ref"]
-        text = (requests.get(f"{BASE_URL}{url}", headers=AUTH) if url.startswith("/")
-                else requests.get(url)).text
+        text = atai.fetch_ref(out["data"]["ref"])
         for row in csv.DictReader(io.StringIO(text)):
             pred = row["Prediction"]
             if pred in CLASSES:

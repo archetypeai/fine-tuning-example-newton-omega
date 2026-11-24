@@ -24,65 +24,26 @@ import os
 import re
 import sys
 
-import requests
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
 
-ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
-with open(ENV_PATH) as f:
-    for line in f:
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k, v)
-
-API_KEY = os.environ["ATAI_API_KEY"]
-API_ENDPOINT = os.environ["ATAI_API_ENDPOINT"]
-BASE_URL = f"{API_ENDPOINT}/v0.5"
-AUTH = {"Authorization": f"Bearer {API_KEY}"}
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+DATA_DIR = str(atai.DATA_DIR)
 
 # True class from an output filename like "..._output_swat_attack_eval_3_bin.csv".
 CLASS_RE = re.compile(r"swat_(normal|attack)_(?:nshot|train|tune|eval)_\d+")
 
 
-def get_outputs(job_id: str) -> list:
-    outputs = []
-    offset = 0
-    while True:
-        resp = requests.get(
-            f"{BASE_URL}/batch/jobs/{job_id}/outputs",
-            headers=AUTH,
-            params={"limit": 50, "offset": offset},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        outputs.extend(data["outputs"])
-        if offset + 50 >= data["total"]:
-            break
-        offset += 50
-    return outputs
-
-
-def fetch_csv(url: str) -> str:
-    if url.startswith("/"):
-        # Relative API path rather than a presigned URL — needs auth.
-        resp = requests.get(f"{BASE_URL}{url}", headers=AUTH)
-    else:
-        resp = requests.get(url)
-    resp.raise_for_status()
-    return resp.text
-
-
 def collect_pairs(job_id: str) -> list:
     """Return (actual_class, predicted_class) for every prediction in the job."""
     pairs = []
-    for out in get_outputs(job_id):
+    for out in atai.list_all(f"/batch/jobs/{job_id}/outputs"):
         filename = out["data"]["filename"]
         m = CLASS_RE.search(filename)
         if not m:
             print(f"  [warn] cannot parse class from {filename}, skipping")
             continue
         actual = m.group(1)
-        text = fetch_csv(out["data"]["ref"])
+        text = atai.fetch_ref(out["data"]["ref"])
         for row in csv.DictReader(io.StringIO(text)):
             pairs.append((actual, row["Prediction"]))
     return pairs

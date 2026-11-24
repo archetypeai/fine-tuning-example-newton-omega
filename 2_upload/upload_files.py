@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Upload the TEP subset CSVs to the Archetype AI platform.
+Upload the SWaT subset CSVs to the Archetype AI platform.
 
 Usage:
     python 2_upload/upload_files.py                 # uploads all of data/subset/*.csv
     python 2_upload/upload_files.py path/to/a.csv   # uploads specific files
 
 Flow (per file):
-    1. POST /v0.5/files/uploads/initiate          -> presigned part URLs
+    1. POST /files/uploads/initiate               -> presigned part URLs
     2. PUT each part to S3                        -> collect part tokens
-    3. POST /v0.5/files/uploads/{id}/complete     -> finalize
+    3. POST /files/uploads/{id}/complete          -> finalize
 
 The uploaded filename becomes the file_id referenced by the job scripts.
 """
@@ -20,27 +20,14 @@ import sys
 
 import requests
 
-ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
-with open(ENV_PATH) as f:
-    for line in f:
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k, v)
-
-API_KEY = os.environ["ATAI_API_KEY"]
-API_ENDPOINT = os.environ["ATAI_API_ENDPOINT"]
-BASE_URL = f"{API_ENDPOINT}/v0.5"
-AUTH = {"Authorization": f"Bearer {API_KEY}"}
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "subset")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
+DATA_DIR = str(atai.SUBSET_DIR)
 
 
 def initiate_upload(filename: str, file_size: int) -> dict | None:
-    resp = requests.post(
-        f"{BASE_URL}/files/uploads/initiate",
-        headers={**AUTH, "Content-Type": "application/json"},
-        json={"filename": filename, "file_type": "text/csv", "num_bytes": file_size},
-    )
+    resp = atai.post("/files/uploads/initiate",
+                     {"filename": filename, "file_type": "text/csv", "num_bytes": file_size})
     # 409 = a file with this id already exists (platform file_ids are immutable).
     # Treat as "already uploaded" so re-runs are idempotent.
     if resp.status_code == 409:
@@ -56,22 +43,18 @@ def upload_part(url: str, data: bytes) -> str:
 
 
 def complete_upload(upload_id: str, parts: list) -> dict:
-    resp = requests.post(
-        f"{BASE_URL}/files/uploads/{upload_id}/complete",
-        headers={**AUTH, "Content-Type": "application/json"},
-        json={"parts": parts},
-    )
+    resp = atai.post(f"/files/uploads/{upload_id}/complete", {"parts": parts})
     resp.raise_for_status()
     return resp.json()
 
 
 def abort_upload(upload_id: str) -> None:
-    requests.post(f"{BASE_URL}/files/uploads/{upload_id}/abort", headers=AUTH)
+    atai.post(f"/files/uploads/{upload_id}/abort")
 
 
 # Optional suffix appended to each file_id (before .csv). Lets you re-upload
 # changed data under fresh ids, since platform file_ids are immutable.
-FILE_SUFFIX = os.environ.get("FILE_SUFFIX", "")
+FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
 
 
 def to_file_id(filename: str) -> str:
@@ -113,7 +96,7 @@ def main() -> None:
         print("No files found. Run 1_prepare_data/make_subset.py first.")
         sys.exit(1)
 
-    print(f"Uploading {len(paths)} files to {BASE_URL} ...")
+    print(f"Uploading {len(paths)} files to {atai.BASE} ...")
     for path in paths:
         upload_file(path)
     print("All uploads complete.")
