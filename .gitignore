@@ -9,3 +9,7 @@ data/*checkpoint_id.txt
 data/*inference_job_id.txt
 data/finetune_window.txt
 data/best_knn_config.json
+
+# SWaT data is not redistributed (iTrust terms): raw CSVs and the generated splits stay local
+data/subset/
+data/*.csv

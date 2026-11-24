@@ -6,9 +6,10 @@ Archetype AI platform, then running it as a batch job and scoring it.
 The task is **cyber-physical attack detection**: given a window of sensor readings
 from a water-treatment plant, decide whether the plant is operating **normally** or
 is **under attack**. We use the
-[Secure Water Treatment (SWaT)](https://itrust.sutd.edu.sg/itrust-labs_datasets/dataset_info/)
-testbed — 51 sensors/actuators sampled at 1 Hz with a clean binary `Normal/Attack`
-label.
+[Secure Water Treatment (SWaT)](https://www.sutd.edu.sg/itrust/itrust-labs/datasets/dataset-characteristics/swat/) dataset from iTrust, SUTD
+— 51 sensors/actuators sampled at 1 Hz with a clean binary `Normal/Attack` label.
+**The data isn't included in this repository**: download it and build the splits
+locally ([Get the data](#get-the-data)); see [Data attribution](#data-attribution).
 
 Everything runs in the cloud against **Prod** through the platform API (platform 2.0).
 You don't need a GPU or the model weights — just an API key. A developer key is enough.
@@ -56,14 +57,13 @@ it and the numbers can shift — check that line before comparing.
 
 | Step | Command | What it does |
 |------|---------|--------------|
-| 1. Upload | `python 2_upload/upload_files.py` | Upload the 24 CSVs in `data/subset/` (skips any already uploaded) |
-| 2. Fine-tune | `python 3_fine_tune/create_fine_tune_job.py`<br>`python 3_fine_tune/create_fine_tune_job.py --split nshot` | Train a head on `train` (~4 min), and one on the small `nshot` split (~1 min). Each saves its `ckp_…` checkpoint |
-| 3. Inference | `python 4_inference/create_inference_job.py`<br>`python 4_inference/create_inference_job.py --split nshot` | Classify the held-out `eval` set with each head (~7 min each) |
-| 4. Evaluate | `python 5_evaluate/evaluate_results.py --compare` | Accuracy, confusion matrix and per-class P/R/F1 for both heads |
+| 1. Prepare | `python 1_prepare_data/make_subset.py --source-dir ~/Downloads/swat` | Build the 24 split CSVs in `data/subset/` from the raw SWaT files ([Get the data](#get-the-data)) |
+| 2. Upload | `python 2_upload/upload_files.py` | Upload them (skips any already uploaded) |
+| 3. Fine-tune | `python 3_fine_tune/create_fine_tune_job.py`<br>`python 3_fine_tune/create_fine_tune_job.py --split nshot` | Train a head on `train` (~4 min), and one on the small `nshot` split (~1 min). Each saves its `ckp_…` checkpoint |
+| 4. Inference | `python 4_inference/create_inference_job.py`<br>`python 4_inference/create_inference_job.py --split nshot` | Classify the held-out `eval` set with each head (~7 min each) |
+| 5. Evaluate | `python 5_evaluate/evaluate_results.py --compare` | Accuracy, confusion matrix and per-class P/R/F1 for both heads |
 
-The data splits are committed, so there's no prepare step; see
-[Getting the data](#getting-the-data) to regenerate them. Use the same `--split` for a
-run's fine-tune and its inference. The two runs don't share any state, so you can run
+Use the same `--split` for a run's fine-tune and its inference. The two runs don't share any state, so you can run
 them in parallel terminals. State flows through small files in `data/`
 (`checkpoint_id.txt`, `head_nshot_checkpoint_id.txt`, `finetune_window.txt`,
 `*_inference_job_id.txt`).
@@ -87,25 +87,35 @@ If your shell exports `ATAI_API_ENDPOINT` / `ATAI_API_KEY`, they take precedence
 `.env`; the scripts print a warning when that happens. Run
 `unset ATAI_API_ENDPOINT ATAI_API_KEY` first.
 
-## Getting the data
+## Get the data
 
-**Path A (default — no download).** The prepared splits are committed under
-`data/subset/`, so you can skip straight to uploading.
+SWaT isn't redistributed here. Get the two raw CSVs, `normal.csv` (7 days of normal
+operation) and `attack.csv` (the attack days), from the Kaggle mirror:
 
-**Path B (regenerate from Kaggle).** To rebuild the files from source:
+```bash
+pip install kaggle                     # Kaggle CLI; needs a Kaggle API token
+kaggle datasets download -d vishala28/swat-dataset-secure-water-treatment-system \
+    -p ~/Downloads/swat --unzip        # normal.csv, attack.csv, merged.csv (~100 MB zipped)
+python 1_prepare_data/make_subset.py --source-dir ~/Downloads/swat
+```
 
-1. Download the SWaT CSVs from Kaggle
-   [`vishala28/swat-dataset-secure-water-treatment-system`](https://www.kaggle.com/datasets/vishala28/swat-dataset-secure-water-treatment-system)
-   — you need `normal.csv` (the 7-day normal run) and `attack.csv` (attack scenarios).
-   Put them in one folder, e.g. `~/Downloads/swat`.
-2. Regenerate:
-   ```bash
-   python 1_prepare_data/make_subset.py --source-dir ~/Downloads/swat
-   ```
+The API token is a `kaggle.json` from your Kaggle account settings, saved to
+`~/.kaggle/kaggle.json` (see the [Kaggle CLI docs](https://github.com/Kaggle/kaggle-api)).
+You can also download the zip from the
+[dataset page](https://www.kaggle.com/datasets/vishala28/swat-dataset-secure-water-treatment-system)
+in a browser.
+
+From these files, `make_subset.py` reproduces byte for byte the 24 split CSVs this
+example was run and scored on (checked 2026-11-23). The Kaggle mirror is an
+individual's upload and states no licence of its own; iTrust's terms still apply.
+The official source is iTrust: [request the
+dataset](https://www.sutd.edu.sg/itrust/request-for-datasets/) (SWaT.A1_Dec 2015; approval can
+take up to three working days).
 
 ## The data
 
-`make_subset.py` builds four disjoint splits from the same distribution:
+`make_subset.py` builds four disjoint splits (`data/subset/`, not committed) from the
+same distribution:
 
 - **Contiguous shots** — each split is a contiguous slice of the timeline (not shuffled).
 - **Z-scoring** — channels are standardized using statistics computed across all records
@@ -238,3 +248,31 @@ There's no `fine_tuned_model` name to reference; you attach the checkpoint id di
 - `FILE_SUFFIX` (in `.env`) appends a tag to file ids so changed data can be uploaded
   under new ids — a file id is the file name, and re-uploading an existing name is
   skipped.
+
+## Licence
+
+The code is under the [Apache License 2.0](LICENSE). The SWaT dataset isn't included
+and isn't covered by it: it belongs to iTrust, SUTD, and is used under iTrust's
+[terms of usage](https://www.sutd.edu.sg/itrust/itrust-labs/datasets/terms-of-usage/).
+
+## Data attribution
+
+All sensor data used here comes from the **Secure Water Treatment (SWaT)** dataset,
+SWaT.A1_Dec 2015:
+
+- **Source:** iTrust, Centre for Research in Cyber Security, Singapore University of
+  Technology and Design ([dataset page](https://www.sutd.edu.sg/itrust/itrust-labs/datasets/dataset-characteristics/swat/)).
+- **Collected by:** Sridhar Adepu, Kaung Myat Aung, Desmond Wan, Beebi Siti Salimah
+  Binte Liyakkathali, Aanand R and Andrew Tay (iTrust).
+- **Terms:** available on request from iTrust. Its terms ask users to credit
+  "iTrust, Centre for Research in Cyber Security, Singapore University of Technology
+  and Design" in published work, to tell iTrust when such work is published, and not
+  to share the dataset; so this repository doesn't include it.
+- **No endorsement:** iTrust is not involved in this example and does not endorse it.
+
+**What `make_subset.py` changes:** it takes contiguous `Normal` rows from `normal.csv`
+and `Attack` rows from `attack.csv` (by SWaT's own `Normal/Attack` label), keeps 40 of
+the 51 channels (dropping 11 constant actuators), forward-fills missing readings
+(dropping rows that start with no earlier value), z-scores every channel with statistics
+over both classes, and writes the `nshot`, `train`, `tune` and `eval` splits as one file
+per class and chunk, with the class in the file name.

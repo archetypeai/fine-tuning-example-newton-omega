@@ -22,9 +22,10 @@ statistics computed across normal + attack records (matching batch-examples-swat
 Attack data is the limiting resource (~54.6k Attack rows total in SWaT), so the
 split sizes are bounded accordingly.
 
-Source: raw SWaT CSVs from Kaggle (vishala28/swat-dataset-...): `normal.csv`
-(7-day normal run) and `attack.csv` (attack scenarios). Columns: " Timestamp",
-51 channels, "Normal/Attack". Only regeneration needs these raw files.
+Source: raw SWaT CSVs from the Kaggle mirror (vishala28/swat-dataset-...):
+`normal.csv` (7-day normal run) and `attack.csv` (attack scenarios). Columns:
+" Timestamp", 51 channels, "Normal/Attack". SWaT is iTrust's (SUTD) and isn't
+redistributed with this repo; see the README's Get the data / Data attribution.
 
 Usage:
     python 1_prepare_data/make_subset.py [--source-dir PATH] [--rows-per-file 5000]
