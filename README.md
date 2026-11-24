@@ -1,8 +1,7 @@
-# Fine-Tuning Omega on Archetype AI — an end-to-end example
+# Fine-Tuning an Omega Head on Archetype AI — an end-to-end example
 
-This repository is a hands-on, end-to-end example of **fine-tuning an Omega 1.5
-classification head** on the Archetype AI platform, and measuring whether it
-actually beats the no-training alternative (few-shot K-nearest-neighbours).
+A hands-on example of **fine-tuning a classification head on Newton Omega 1.5** on the
+Archetype AI platform, then running it as a batch job and scoring it.
 
 The task is **cyber-physical attack detection**: given a window of sensor readings
 from a water-treatment plant, decide whether the plant is operating **normally** or
@@ -11,89 +10,82 @@ is **under attack**. We use the
 testbed — 51 sensors/actuators sampled at 1 Hz with a clean binary `Normal/Attack`
 label.
 
-Everything runs in the cloud through the platform API. You don't need a GPU, the
-model weights, or anything beyond an API key.
+Everything runs in the cloud against **Prod** through the platform API (platform 2.0).
+You don't need a GPU or the model weights — just an API key. A developer key is enough.
 
 ## The idea
 
 Omega is a foundation model for time-series: it turns a window of sensor data into
-an embedding vector. There are two ways to build a classifier on top of it:
-
-1. **Few-shot KNN (no training).** Embed a handful of labeled examples, then label
-   each new window by its nearest neighbours. Fast, zero training — but it leans
-   entirely on the *frozen* embedding space.
-2. **Fine-tuning (this example).** Train a small classification *head* on top of the
-   frozen Omega encoder using your labeled data. More setup, but the head can learn
-   decision boundaries that raw nearest-neighbour retrieval misses.
-
-Both methods share the same first stage and differ only in the final step:
+an embedding vector. Its weights are **frozen**; to classify, you put a classifier on
+top of those embeddings:
 
 ```
-Few-shot KNN (baseline):
-  sensor window → [Omega encoder, frozen] → embedding → nearest-neighbour lookup → label
-
-Fine-tuned head (this example):
-  sensor window → [Omega encoder, frozen] → embedding → [small trained network] → label
-                                                          ↑ the "head" — only it learns
+sensor window → [Omega 1.5 encoder, frozen] → embedding → [head] → normal / attack
+                                                           ↑ the only part that learns
 ```
 
-A few clarifications, since the terminology trips people up:
+The **head** is a small neural network with its own weights, trained on your labelled
+windows by a fine-tuning job. "Fine-tuning Omega" therefore means fine-tuning the head:
+the encoder never changes, which is also why it takes minutes, not hours.
 
-- **KNN is not a model you train.** It has no weights — it just stores labeled example
-  embeddings and classifies by nearest-neighbour vote. (The FT API does offer a
-  `knn` *method*, but it trains nothing: it embeds your labeled files once and stores
-  the vectors as a checkpoint — "fine-tuning" KNN means giving it more reference
-  data, nothing else. The head, by contrast, actually learns.)
-- **The "head" is a small neural network** that maps an Omega embedding to a class
-  score. It has its own learnable weights, trained on your labeled data.
-- **The Omega encoder stays frozen in both cases** — its weights never change. Only the
-  head learns. (Fine-tuning runs through `model: "omega"` on the canonical FT API; the
-  encoder itself is not retrained, which is also why it's fast and cheap.)
-- **Why the head can beat KNN:** nearest-neighbour can only draw boundaries from raw
-  distance in the frozen embedding space; a trained head can learn which embedding
-  dimensions actually distinguish an attack, expressing boundaries KNN cannot.
+This example trains the head twice, on a small and a large labelled split, to answer:
+**how much labelled data does a head need?**
 
-This example gives the KNN baseline its best shot — a hyperparameter grid search,
-plus (where the `knn` fine-tuning method is deployed) a run with 10× the reference
-vectors from the same files the head trains on — and compares it head-to-head against
-the fine-tuned model: **does fine-tuning a head do better, on the same data?**
+> **What about KNN?** Omega's other classifier is a nearest-neighbour vote over a
+> handful of labelled windows. On platform 2.0 it runs **inside the batch job**
+> (`machine-state-classification` with `worker.n_shots` and no checkpoint) — nothing to
+> fine-tune, so it isn't part of this example; see the batch examples. It does appear
+> below as a reference point, because it's what you'd use when you have too little data
+> for a head.
 
-## Pipeline at a glance
+## Model and platform
+
+Results below were produced on **Prod, 2026-11-23, platform 2.0.1**, with:
+
+| | |
+|---|---|
+| Base model | **Newton Omega 1.5** (`newton-omega-1-5`, `mdl_79dn74y5mk8rcsp37p950c9sfp`) |
+| Fine-tuning pipeline | `fine-tuning-omega` 2.0.1-715-48b6d50 (`method: head`) |
+| Inference pipeline | `machine-state-classification` 2.0.1-715-48b6d50 |
+
+The request says only `model: "omega"`; the platform picks the default Omega version
+and records it on the job as `base_model_tag`. `create_fine_tune_job.py` prints it
+(`Base: newton-omega-1-5 (...)`). If the default moves to a newer Omega, a re-run uses
+it and the numbers can shift — check that line before comparing.
+
+## Run it
 
 | Step | Command | What it does |
 |------|---------|--------------|
-| 1. Prepare | `python3 1_prepare_data/make_subset.py` | Build z-scored, imputed splits from raw SWaT |
-| 2. Upload | `python3 2_upload/upload_files.py` | Upload the CSVs to the platform |
-| 3. Optimize KNN | `python3 4_inference/optimize_knn.py` | Grid-search the baseline's best KNN config |
-| 4. Baseline | `python3 4_inference/create_inference_job.py --baseline` | Few-shot KNN on the eval set — the "before" |
-| 5. Fine-tune | `python3 3_fine_tune/create_fine_tune_job.py` | Train the Omega 1.5 head |
-| 6. Fine-tuned | `python3 4_inference/create_inference_job.py` | Classify the eval set with the head — the "after" |
-| 7. Compare | `python3 5_evaluate/evaluate_results.py --compare` | Baseline vs fine-tuned, macro-F1 |
+| 1. Prepare | — (splits are committed in `data/subset/`) | See [Getting the data](#getting-the-data) to regenerate |
+| 2. Upload | `python 2_upload/upload_files.py` | Upload the 24 CSVs (skips any already uploaded) |
+| 3. Fine-tune | `python 3_fine_tune/create_fine_tune_job.py`<br>`python 3_fine_tune/create_fine_tune_job.py --split nshot` | Train a head on `train` (~4 min), and one on the small `nshot` split (~1 min). Each saves its `ckp_…` checkpoint |
+| 4. Inference | `python 4_inference/create_inference_job.py`<br>`python 4_inference/create_inference_job.py --split nshot` | Classify the held-out `eval` set with each head (~7 min each) |
+| 5. Evaluate | `python 5_evaluate/evaluate_results.py --compare` | Accuracy, confusion matrix and per-class P/R/F1 for both heads |
 
-State flows between steps through small files in `data/` (`best_knn_config.json`,
-`checkpoint_id.txt`, `*_inference_job_id.txt`).
-
-Steps 5–6 use the `head` fine-tuning method. The API also offers a second method,
-`knn`: no gradient training — the job embeds the *same* labeled train files once and
-stores the vectors as the checkpoint; inference re-fits a KNN from them. Where it is
-deployed (Dev today) you can fine-tune both ways on identical data and compare all
-three runs:
-
-```bash
-python3 3_fine_tune/create_fine_tune_job.py --method knn     # embeds train files → ckp_…
-python3 4_inference/create_inference_job.py --method knn     # classifies eval with that checkpoint
-python3 5_evaluate/evaluate_results.py --compare             # baseline vs KNN vs head
-```
-
-`--compare` reports every run it finds saved in `data/` (inline few-shot baseline,
-fine-tuned KNN, fine-tuned head) with deltas against the baseline.
+Use the same `--split` for a run's fine-tune and its inference. The two runs don't
+share any state, so you can run them in parallel terminals. State flows through small
+files in `data/` (`checkpoint_id.txt`, `head_nshot_checkpoint_id.txt`,
+`finetune_window.txt`, `*_inference_job_id.txt`).
 
 ## Setup
 
 ```bash
-cp .env.example .env          # then set ATAI_API_KEY and ATAI_API_ENDPOINT
-uv sync                        # or: python3 -m venv .venv && .venv/bin/pip install requests
+cp .env.example .env          # set ATAI_API_KEY (endpoint defaults to Prod)
+
+# Option A — uv (recommended)
+uv sync
+source .venv/bin/activate     # Windows: .venv\Scripts\activate
+
+# Option B — plain venv + pip
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install requests
 ```
+
+If your shell exports `ATAI_API_ENDPOINT` / `ATAI_API_KEY`, they take precedence over
+`.env`; the scripts print a warning when that happens. Run
+`unset ATAI_API_ENDPOINT ATAI_API_KEY` first.
 
 ## Getting the data
 
@@ -108,233 +100,141 @@ uv sync                        # or: python3 -m venv .venv && .venv/bin/pip inst
    Put them in one folder, e.g. `~/Downloads/swat`.
 2. Regenerate:
    ```bash
-   python3 1_prepare_data/make_subset.py --source-dir ~/Downloads/swat
+   python 1_prepare_data/make_subset.py --source-dir ~/Downloads/swat
    ```
 
 ## The data
 
-`make_subset.py` builds four disjoint splits from the same distribution. The three
-prep steps:
+`make_subset.py` builds four disjoint splits from the same distribution:
 
 - **Contiguous shots** — each split is a contiguous slice of the timeline (not shuffled).
 - **Z-scoring** — channels are standardized using statistics computed across all records
-  (normal + attack), matching `batch-examples-swat`. This keeps every channel on one
-  consistent scale and avoids extreme values (normal-only stats would blow attack
-  readings up to ~500σ).
+  (normal + attack). This keeps every channel on one consistent scale and avoids extreme
+  values (normal-only stats would blow attack readings up to ~500σ).
 - **Imputation** — missing/invalid sensor readings are forward-filled from the last
-  valid value (the standard fix for sensor dropouts).
+  valid value.
 
-It keeps the **real SWaT timestamp** (e.g. `28/12/2015 10:29:14 AM`) — the inference
-reader treats the timestamp column as an opaque string, so a genuine datetime carries
-through. It keeps **40 channels**, dropping 11 constant actuators that never change.
+It keeps the **real SWaT timestamp** (e.g. `28/12/2015 10:29:14 AM`) and **40
+channels**, dropping 11 constant actuators that never change.
 
 | Split | Rows/class | Used for |
 |---|---|---|
-| `nshot` | 2,000 | few-shot KNN reference (baseline + grid search) |
-| `train` | 20,000 | fine-tune training |
-| `tune` | 2,000 | fine-tune validation + KNN grid-search selection |
+| `nshot` | 2,000 | training data for the small head (`--split nshot`) |
+| `train` | 20,000 | training data for the main head |
+| `tune` | 2,000 | validation for both fine-tunes (picks the checkpoint) |
 | `eval` | 28,000 | held-out test set, scored once for every run |
 
-Sizes are bounded by SWaT's attack data (~54.6k Attack rows total — the limiting
-resource). **Tune and eval are drawn the same way**, so a KNN config selected on `tune`
-generalizes to `eval`. The held-out `eval` (~56k rows, step 1 → ~56k windows) runs
-well under an hour at ~100 windows/sec; raise `EVAL_STEP` or worker `parallelism` to
-go faster.
-
-## Tuning the KNN baseline (grid search)
-
-For the comparison to be meaningful, the baseline must be KNN at its *best*. So
-`4_inference/optimize_knn.py` grid-searches **40 configs** (window {16,32,64,128} × k
-{3,5,7,11,15} × metric {cosine,euclidean}; `weights` fixed to `uniform`, an empirical
-no-op) on the `tune` split and keeps the best macro-F1. The winner is written to
-`data/best_knn_config.json`; the baseline run uses it on `eval`. The winning
-`window_size` is also reused for the fine-tuned head, so both classifiers see identical
-embeddings and the comparison isolates the classifier, not the window.
+Sizes are bounded by SWaT's attack data (~54.6k Attack rows total).
 
 ## Results
 
-On the held-out `eval` set (balanced, ~54.5k windows), Omega 1.5, all `seed=0`, all
-three runs on the same day and worker build (KNN config w128/k15/cosine throughout):
+Held-out `eval` set (balanced, 54,476 windows at window 128, step 1), Omega 1.5,
+`seed=0`, Prod, 2026-11-23:
 
-| Model | Reference/training data | Accuracy | Macro-F1 |
-|---|---|---|---|
-| Baseline (few-shot KNN, inline) | `nshot` (2k rows/class) | 79.7% | 0.796 |
-| Fine-tuned KNN (stored train vectors) | `train` (20k rows/class) | 82.0% | 0.819 |
-| **Fine-tuned head** | `train` (20k rows/class) | **90.3%** | **0.903** |
+| Run | Labelled data | Accuracy | Macro-F1 | Normal windows misclassified |
+|---|---|---|---|---|
+| Head, `--split nshot` | `nshot` (2k rows/class) | 49.9% | 0.333 | 53 (but 27,236 of 27,238 attacks missed) |
+| **Head, `train`** | `train` (20k rows/class) | **90.3%** | **0.903** | **2,055** |
+| *Reference: KNN in the batch job, no fine-tune* | `nshot` (2k rows/class) | 79.7% | 0.796 | 7,659 |
 
-Two comparisons in one table:
+**A head needs enough data.** On the small split the head never learns: its only
+checkpoint (step 1, validation macro-F1 0.33) predicts "normal" for almost every
+window — 0.33 is the macro-F1 of always answering one class. At window 128 / step 4 the
+`nshot` split gives only ~470 training windows per class. With 10× the data the head
+trains properly (validation macro-F1 0.962 → 0.984 over four checkpoints) and scores
+90.3% on `eval`.
 
-- **Head vs the few-shot baseline** (+10.5% accuracy / +0.107 macro-F1): fine-tuning
-  wins decisively.
-- **Head vs KNN on identical data** (+8.3% / +0.084): giving KNN 10× the reference
-  vectors buys only ~2 points — the trained head extracts far more from the same
-  files. (KNN also flatters itself on validation: 0.964 on `tune` vs 0.819 on `eval`,
-  while the head generalizes, 0.984 → 0.903.)
+**With little data, use KNN; with enough, fine-tune a head.** KNN over the same small
+split already reaches 79.7% with no training at all. The head trained on `train` beats
+it by +10.6 points — and *where* it wins is telling: attack recall is the same (88.1%
+vs 87.6%), but normal recall rises from 71.9% to 92.5%. **The same detection rate with
+3.7× fewer false alarms.**
 
-*Where* the head wins is telling. Attack recall is essentially identical across all
-three runs (~88% — every classifier misses the same subtle attacks). The head's
-entire edge is on the normal class (recall 71.9% → 92.5%): **the same detection rate
-with ~3.7× fewer false alarms** (7,659 → 2,055 misclassified normal windows).
+**Reproducible.** The `train` head and the KNN reference matched an earlier run (July
+2026, on Dev, platform 1.x, same seed) window for window, after the platform 2.0 migration and
+the new Omega checkpoint format.
 
-### It's robust across seeds (but not every seed)
+### Seeds
 
-Head fine-tuning has run-to-run variance (random weight init, data-shuffle order,
-dropout — all seed-driven). Across a 5-seed sweep, **every seed beat the few-shot KNN
-baseline** (0.796):
+Head training has run-to-run variance (weight init, shuffle order). In a 5-seed sweep
+(June 2026, an earlier worker build) every seed but one beat the KNN reference:
 
-| Seed | Macro-F1 | vs baseline |
-|---|---|---|
-| 0 *(default)* | 0.918 | +0.122 |
-| 13 | 0.917 | +0.121 |
-| 1 | 0.913 | +0.117 |
-| 7 | 0.900 | +0.104 |
-| 123 | 0.834 | +0.038 |
+| Seed | Macro-F1 |
+|---|---|
+| 0 *(default)* | 0.918 |
+| 13 | 0.917 |
+| 1 | 0.913 |
+| 7 | 0.900 |
+| 123 | 0.834 |
+| 42 | 0.746 *(underfit)* |
 
-(The sweep predates the run in the Results table by a few worker releases — same seed,
-same data, 0.918 then vs 0.903 now — so treat ±0.02 as normal variance across builds
-as well as seeds.)
-
-Most seeds land ~0.90–0.92; a few generalize less well (and one outlier, `seed=42`,
-*underfit* this split at 0.746 — below baseline). So: fine-tuning reliably wins here, but
-if a run underperforms, **rerun with a different `OMEGA_FT_SEED`**. Internal experiments
-(Hasan Doğan) found a **smaller or MLP head** is more seed-robust; exposing head
-architecture as a tunable is planned (today only `batch_size`, `n_epochs`, and the reader
-window are configurable).
-
-### What was wrong before (now fixed)
-
-Earlier every run collapsed to a single `step_1` checkpoint at validation macro-F1
-**0.333** (predict-one-class on balanced binary). Root cause: the fine-tune worker's
-training **data loader had shuffling off**, so each epoch fed all of one class then all
-the other, driving the head to collapse (the optimizer was also reset each epoch). Fixed
-in `atai_core` #5512 (shuffle on) and deployed to dev. Throughout, KNN scored 0.67–0.80
-on the same embeddings — confirming the signal was always there and this was a training
-bug, not a data or task problem.
+If a run underperforms, rerun with a different `OMEGA_FT_SEED`. Only `batch_size`,
+`n_epochs` and the reader window are configurable today.
 
 ## How it works
 
-- **Fine-tune** — via the canonical fine-tuning API `POST /v0.6/fine_tuning/jobs`
-  (`model: "omega"`), the same OpenAI-style service the Console and the Newton example
-  use. It produces an `ftj_…` job (visible on the Fine-Tuning page) and a `ckp_…`
-  checkpoint. Two methods:
-  - `method.type: "head"` (default) — the worker windows each labeled CSV, embeds the
-    windows with the frozen Omega 1.5 encoder, trains a classification head, and saves
-    it as the checkpoint. (Internal pipeline: `fine-tuning-omega`.)
-  - `method.type: "knn"` — no gradient training: the worker embeds the same labeled
-    training files once and saves the vectors as the checkpoint; inference re-fits a
-    KNN from them. "Fine-tuning" here means growing KNN's reference set from the
-    2k-row n-shot files to the full 20k-row train split. (Internal pipeline:
-    `knn-fine-tuning-omega`; on Dev since 2026-07-15, rolling out to other envs.)
+- **Fine-tune** — `POST /fine-tuning/jobs` with `model: "omega"` and
+  `method.type: "head"` (pipeline `fine-tuning-omega`). The worker windows each labelled
+  CSV (window 128, step 4), embeds the windows with frozen Omega 1.5, trains the head for
+  up to 30 epochs, and saves a checkpoint each time validation macro-F1 improves. The
+  highest step is the best one; the script writes it to `data/checkpoint_id.txt` (or
+  `head_nshot_checkpoint_id.txt`). Inputs: the split's files as `training_files` (8 for
+  `train`, 2 for `nshot`), the 2 `tune` files as `validation_files`, each with its class
+  in `label`.
+- **Inference** — a `machine-state-classification` batch job (`POST /batch/jobs`). It
+  windows each `eval` CSV, embeds every window with frozen Omega 1.5, and labels it with
+  the head from the checkpoint. Output: one CSV per input file with a `Prediction` per
+  window.
+- **Evaluate** — reads every output (paged) and scores each `Prediction` against the class
+  in the file name.
 
-  Both evaluate on the `validation_files` and report `macro_f1`.
-- **Inference** (`pipeline_type: batch`, `pipeline_key: machine-state-classification`):
-  classifies each eval window. With no checkpoint it uses few-shot KNN over the
-  `n_shots` reference computed inline (legacy path, kept for backward compatibility);
-  attaching a `ckp_…` on the `fine_tune_checkpoint` port swaps in the checkpointed
-  classifier — the trained head or the stored KNN — with window size, data columns,
-  and KNN params taken from the checkpoint's metadata.
-
-### How the splits map to job inputs
-
-For the committed SWaT splits, the jobs resolve their inputs like this:
-
-- **Fine-tune** (either method — `head` and `knn` take identical inputs) — window
-  **128** (the KNN grid winner, reused so all classifiers see identical embeddings),
-  **10 inputs**: 8 `train` files (4 normal + 4 attack) as `training_files`, and 2
-  `tune` files (1 each) as `validation_files`.
-- **Baseline** — KNN at the grid-winning config **w128 / k15 / cosine**, **14 inputs**:
-  2 `nshot` files (1 each) on `worker.n_shots` as the few-shot reference, and 12 `eval`
-  files (6 each) on `worker.inference` as the held-out set being classified.
-- **Fine-tuned inference** (head or knn checkpoint) — the same 12 `eval` files, plus
-  the checkpoint on `worker.fine_tune_checkpoint` (and the `n_shots` reference, which
-  is ignored once a checkpoint is attached).
-
-(Input counts follow directly from the split sizes and `--rows-per-file`; window 128 is
-whatever the grid picks for the committed data.)
-
-## Serving the fine-tuned model (how the "after" works)
-
-The fine-tune produces a **checkpoint** (`ckp_…`). To serve it, run the *same*
-`machine-state-classification` batch job as the baseline and attach the checkpoint on the
-**`worker.fine_tune_checkpoint` input port**. The worker rebuilds the checkpointed
-classifier — the trained head's weights, or a KNN re-fit from the stored vectors — and
-classifies with it **instead of** building the few-shot KNN inline; same frozen Omega
-1.5 encoder underneath, different classifier on top. Full request:
+### The inference request
 
 ```json
-POST /v0.5/batch/jobs
+POST /batch/jobs
 {
-  "name": "swat-machine-state-fine-tuned",
+  "name": "swat-machine-state-head-train",
   "pipeline_type": "batch",
   "pipeline_key": "machine-state-classification",
   "inputs": {
     "worker.inference":            [ { "file_id": "swat_normal_eval_0_g.csv" }, ... ],
     "worker.n_shots":              [ { "file_id": "swat_normal_nshot_0_g.csv", "metadata": {"class": "normal"} }, ... ],
-    "worker.fine_tune_checkpoint": [ { "kind": "checkpoint", "checkpoint_id": "ckp_5kn596dy9v8wztr2fcqyhvrsa0", "metadata": {} } ]
+    "worker.fine_tune_checkpoint": [ { "kind": "checkpoint", "checkpoint_id": "ckp_…", "metadata": {} } ]
   },
   "parameters": {
     "worker": {
       "parallelism": 1,
       "config": {
         "model_type": "omega_1_5_base",
-        "omega_1_5": { "base_model_path": "s3://.../omega1.5_target_encoder.pt" },
-        "reader_config": { "window_size": 128, "step_size": 1, "timestamp_column": "timestamp", "data_columns": [ ... ] }
+        "reader_config": { "window_size": 128, "step_size": 1, "timestamp_column": "timestamp", "data_columns": [ ... ] },
+        "batch_size": 32
       }
     }
   }
 }
 ```
 
-The **only** difference from a baseline job is the added `worker.fine_tune_checkpoint`
-input — everything else (encoder, eval files, reader) is identical:
-
-```diff
-  "inputs": {
-    "worker.inference":            [ ... ],
-    "worker.n_shots":              [ ... ],
-+   "worker.fine_tune_checkpoint": [ { "kind": "checkpoint", "checkpoint_id": "ckp_..." } ]
-  }
-```
-
-`4_inference/create_inference_job.py` builds this automatically: with no `--baseline` it
-reads `data/checkpoint_id.txt` (written by step 5) and attaches it on
-`worker.fine_tune_checkpoint`; override with a positional arg
-(`python 4_inference/create_inference_job.py <ckp_id>`).
-
-**Picking the checkpoint.** A fine-tune saves several checkpoints — one each time
-validation macro-F1 improves — so the **highest step is the best-validation one**.
-`create_fine_tune_job.py` keeps that and writes it to `data/checkpoint_id.txt`.
-
-> **⚠️ Two things that must match, or the "after" silently misleads you.**
-> - **Use the `worker.fine_tune_checkpoint` port**, not a `config` field. When a
->   checkpoint is attached the worker ignores `classifier_config` and the `n_shots`
->   reference (they're the KNN path); the head replaces them. Pass them anyway — the port
->   is required — they're just inert.
-> - **`window_size` must equal the fine-tune's training window** (here 128, recorded in
+> **⚠️ Three things to get right.**
+> - **Attach the checkpoint on `worker.fine_tune_checkpoint`.** The job then logs
+>   `Loading fine-tuned configuration` and uses the head. Without it, the job builds a
+>   KNN from `worker.n_shots` instead.
+> - **`worker.n_shots` is required anyway.** The pipeline won't accept the job without
+>   it; with a checkpoint attached, the worker ignores it.
+> - **`window_size` must equal the fine-tune's training window** (128, saved in
 >   `data/finetune_window.txt`). The head only understands embeddings from the window it
->   was trained on; a mismatch feeds it the wrong-shaped input and quietly tanks accuracy.
->
-> Unlike the Newton/fusion path, there's no `fine_tuned_model` handle to reference — you
-> attach the `ckp_…` checkpoint id directly.
+>   was trained on; a mismatch quietly tanks accuracy.
+
+Checkpoints belong to the org that trained them: run step 3 to get your own `ckp_…`.
+There's no `fine_tuned_model` name to reference; you attach the checkpoint id directly.
 
 ## Notes
 
-- **Omega 1.5 only.** Fine-tuning supports `omega_1_5_base`; both the baseline KNN and
-  the fine-tuned run use 1.5 so the comparison is apples-to-apples.
-- The fine-tuned model is reachable via batch jobs (JOS), **not** the direct Query API.
-- `FILE_SUFFIX` (in `.env`) appends a tag to file_ids so changed data can be
-  re-uploaded — platform file_ids are immutable.
-
-## One-time pipeline registration (internal — remove before making this repo public)
-
-The `fine-tuning-omega` (fine-tune) and `machine-state-classification` (inference)
-pipelines must be deployed and resolvable in your Dev org, or job creation fails with
-`404 NOT_FOUND: Pipeline ... not found`. Both are now platform-deployed with published
-versions that have the needed ports, so the scripts **auto-resolve** them — no manual
-seeding or version pinning required.
-
-If you ever hit a 404 (e.g. a version was replaced mid-deploy), you can pin an explicit
-version: `MSJ_PIPELINE_VERSION` for inference, `OMEGA_FT_PIPELINE_VERSION` for fine-tune
-(both commented out in `.env.example`). List what your org exposes with
-`GET /v0.5/batch/registry/pipelines?status=published`. If a pipeline is missing
-entirely, it needs (re-)seeding into your org by the platform team.
+- **The `knn` fine-tuning method doesn't work on Prod today.** The API still accepts
+  `method.type: "knn"`, but its pipeline (`knn-fine-tuning-omega`) wasn't carried into
+  platform 2.0.1, and its job fails to start (`ImagePullBackOff`). KNN runs in the batch
+  job instead (see [The idea](#the-idea)).
+- The fine-tuned head is reachable through batch jobs, **not** the Direct Query or
+  Inference APIs.
+- `FILE_SUFFIX` (in `.env`) appends a tag to file ids so changed data can be uploaded
+  under new ids — a file id is the file name, and re-uploading an existing name is
+  skipped.
