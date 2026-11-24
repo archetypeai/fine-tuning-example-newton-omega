@@ -34,9 +34,8 @@ This example trains the head twice, on a small and a large labelled split, to an
 > **What about KNN?** Omega's other classifier is a nearest-neighbour vote over a
 > handful of labelled windows. On platform 2.0 it runs **inside the batch job**
 > (`machine-state-classification` with `worker.n_shots` and no checkpoint) — nothing to
-> fine-tune, so it isn't part of this example; see the batch examples. It does appear
-> below as a reference point, because it's what you'd use when you have too little data
-> for a head.
+> fine-tune, so it isn't part of this example; see the batch examples. The results
+> say when to use it instead of a head.
 
 ## Model and platform
 
@@ -135,7 +134,6 @@ Held-out `eval` set (balanced, 54,476 windows at window 128, step 1), Omega 1.5,
 |---|---|---|---|---|
 | Head, `--split nshot` | `nshot` (2k rows/class) | 49.9% | 0.333 | 53 (but 27,236 of 27,238 attacks missed) |
 | **Head, `train`** | `train` (20k rows/class) | **90.3%** | **0.903** | **2,055** |
-| *Reference: KNN in the batch job, no fine-tune* | `nshot` (2k rows/class) | 79.7% | 0.796 | 7,659 |
 
 **A head needs enough data.** On the small split the head never learns: its only
 checkpoint (step 1, validation macro-F1 0.33) predicts "normal" for almost every
@@ -144,20 +142,20 @@ window — 0.33 is the macro-F1 of always answering one class. At window 128 / s
 trains properly (validation macro-F1 0.962 → 0.984 over four checkpoints) and scores
 90.3% on `eval`.
 
-**With little data, use KNN; with enough, fine-tune a head.** KNN over the same small
-split already reaches 79.7% with no training at all. The head trained on `train` beats
-it by +10.6 points — and *where* it wins is telling: attack recall is the same (88.1%
-vs 87.6%), but normal recall rises from 71.9% to 92.5%. **The same detection rate with
-3.7× fewer false alarms.**
+**With only the small split, use KNN instead.** Run inside `machine-state-classification`
+with no fine-tuning (see the batch examples), it reached **79.7%** on the same `eval` set
+(Prod, 2026-11-23). A head is worth training once you have enough labelled data: here
++10.6 points over KNN, from the same attack recall (88.1% vs 87.6%) with **3.7× fewer
+false alarms** (2,055 vs 7,659 normal windows misclassified).
 
-**Reproducible.** The `train` head and the KNN reference matched an earlier run (July
+**Reproducible.** The `train` head and the KNN run matched an earlier run (July
 2026, on Dev, platform 1.x, same seed) window for window, after the platform 2.0 migration and
 the new Omega checkpoint format.
 
 ### Seeds
 
 Head training has run-to-run variance (weight init, shuffle order). In a 5-seed sweep
-(June 2026, an earlier worker build) every seed but one beat the KNN reference:
+(June 2026, an earlier worker build) every seed but one beat KNN's 0.796:
 
 | Seed | Macro-F1 |
 |---|---|
