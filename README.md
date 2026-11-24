@@ -130,10 +130,10 @@ Sizes are bounded by SWaT's attack data (~54.6k Attack rows total).
 Held-out `eval` set (balanced, 54,476 windows at window 128, step 1), Omega 1.5,
 `seed=0`, Prod, 2026-11-23:
 
-| Run | Labelled data | Accuracy | Macro-F1 | Normal windows misclassified |
-|---|---|---|---|---|
-| Head, `--split nshot` | `nshot` (2k rows/class) | 49.9% | 0.333 | 53 (but 27,236 of 27,238 attacks missed) |
-| **Head, `train`** | `train` (20k rows/class) | **90.3%** | **0.903** | **2,055** |
+| Run | Labelled data | Accuracy | Macro-F1 | Attack recall | Normal recall |
+|---|---|---|---|---|---|
+| Head, `--split nshot` | `nshot` (2k rows/class) | 49.9% | 0.333 | 0.0% | 99.8% |
+| **Head, `train`** | `train` (20k rows/class) | **90.3%** | **0.903** | **88.1%** | **92.5%** |
 
 **A head needs enough data.** On the small split the head never learns: its only
 checkpoint (step 1, validation macro-F1 0.33) predicts "normal" for almost every
@@ -148,9 +148,9 @@ with no fine-tuning (see the batch examples), it reached **79.7%** on the same `
 +10.6 points over KNN, from the same attack recall (88.1% vs 87.6%) with **3.7× fewer
 false alarms** (2,055 vs 7,659 normal windows misclassified).
 
-**Reproducible.** The `train` head and the KNN run matched an earlier run (July
-2026, on Dev, platform 1.x, same seed) window for window, after the platform 2.0 migration and
-the new Omega checkpoint format.
+**Reproducible.** The `train` head and the KNN run matched an earlier run (July 2026,
+on Dev, platform 1.x, same seed) window for window, after the platform 2.0 migration
+and the new Omega checkpoint format.
 
 ### Seeds
 
