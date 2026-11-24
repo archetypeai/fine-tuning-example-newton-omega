@@ -119,8 +119,10 @@ def main() -> None:
     except requests.HTTPError:
         sys.exit(1)
     job_id = job["id"]
-    print(f"  Job ID:   {job_id}   (fine_tuned_model resolves on success)")
+    print(f"  Job ID:   {job_id}")
     print(f"  Status:   {job.get('status')}")
+    # The request can't choose an Omega version: the platform uses its default.
+    print(f"  Base:     {job.get('base_model_tag') or '?'} ({job.get('base_model_id') or '?'})")
 
     status = atai.watch(f"{FT}/jobs/{job_id}", TERMINAL, POLL_INTERVAL_SEC)
     print(f"\nJob finished with status: {status}")
