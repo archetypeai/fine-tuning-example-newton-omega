@@ -2,15 +2,15 @@
 """
 Create and monitor a Machine State inference job.
 
-Classifies the held-out SWaT eval files using a fine-tuning checkpoint produced by
-3_fine_tune/create_fine_tune_job.py — either kind:
+Classifies the held-out SWaT eval files with a checkpoint produced by
+3_fine_tune/create_fine_tune_job.py. Every run uses one — the classifier is built
+by the fine-tuning job, never inside the batch job:
 
     --method head (default)  the trained Omega head (data/checkpoint_id.txt)
-    --method knn             the KNN vectors stored from the train split
+    --method knn             KNN vectors stored from the train split
                              (data/knn_checkpoint_id.txt)
-    --baseline               no checkpoint: few-shot KNN computed inline from the
-                             small n-shot reference on worker.n_shots (legacy path,
-                             kept by the platform for backward compatibility)
+    --baseline               KNN vectors stored from the small nshot split
+                             (data/baseline_checkpoint_id.txt)
 
 Usage:
     python 4_inference/create_inference_job.py [--method head|knn] [checkpoint_id]
@@ -39,7 +39,6 @@ TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED", "CANCELED"}
 
 
 import glob
-import json
 
 SUBSET_DIR = str(atai.SUBSET_DIR)
 CLASSES = ("normal", "attack")
@@ -81,52 +80,30 @@ def split_files(split: str, with_metadata: bool) -> list:
     return files
 
 
-# Few-shot KNN reference; held-out eval set both models are scored on.
+# worker.n_shots is still a REQUIRED input of the pipeline, but the worker ignores
+# it when a checkpoint is attached (always, here). The eval set is what's scored.
 N_SHOT_FILES = split_files("nshot", with_metadata=True)
 INFERENCE_FILES = split_files("eval", with_metadata=False)
 
 
-def load_knn_config() -> dict:
-    """Best KNN config from the grid search, or a sensible default."""
-    path = os.path.join(DATA_DIR, "best_knn_config.json")
-    if os.path.exists(path):
-        with open(path) as f:
-            return json.load(f)
-    print("  [note] no data/best_knn_config.json — run 4_inference/optimize_knn.py;"
-          " falling back to w32/k11/cosine.")
-    return {"window_size": 32, "n_neighbors": 11, "metric": "cosine", "weights": "uniform"}
-
-
 def make_payload(checkpoint_id: str | None, method: str) -> dict:
-    # No checkpoint: few-shot KNN over base Omega 1.5 embeddings, computed inline
-    # from worker.n_shots with the grid-search-optimized config. With a checkpoint
-    # the worker rebuilds the classifier from it — trained head (--method head) or
-    # stored KNN vectors (--method knn) — and takes window_size/data_columns/KNN
-    # params from the checkpoint's metadata, overriding this config. Same encoder,
-    # same eval set throughout — only the classifier differs.
-    # (n_shots stays attached in all modes: the pipeline requires the port; it is
-    # ignored when a checkpoint is present.)
+    # The worker rebuilds the classifier from the checkpoint — trained head or
+    # stored KNN vectors — and takes window_size/data_columns/KNN params from the
+    # checkpoint's metadata, so classifier_config below is not used. Same encoder,
+    # same eval set throughout — only the checkpoint differs.
     inputs = {
         "worker.inference": INFERENCE_FILES,
         "worker.n_shots": N_SHOT_FILES,
     }
-    if checkpoint_id:
-        inputs["worker.fine_tune_checkpoint"] = [
-            {"kind": "checkpoint", "checkpoint_id": checkpoint_id, "metadata": {}}
-        ]
+    inputs["worker.fine_tune_checkpoint"] = [
+        {"kind": "checkpoint", "checkpoint_id": checkpoint_id, "metadata": {}}
+    ]
 
-    if checkpoint_id and method == "head":
-        # The head fixes the window; KNN params are unused on this path.
-        window, knn = finetune_window(), {"n_neighbors": 11, "metric": "cosine", "weights": "uniform"}
-    else:
-        cfg = load_knn_config()
-        window = cfg["window_size"]
-        knn = {k: cfg[k] for k in ("n_neighbors", "metric", "weights")}
-
-    if checkpoint_id:
-        name = "swat-machine-state-fine-tuned" if method == "head" else "swat-machine-state-knn"
-    else:
-        name = "swat-machine-state-baseline"
+    cfg = atai.knn_config()
+    window = finetune_window() if method == "head" else cfg["window_size"]
+    knn = {k: cfg[k] for k in ("n_neighbors", "metric", "weights")}
+    name = {"head": "swat-machine-state-fine-tuned", "knn": "swat-machine-state-knn",
+            "baseline": "swat-machine-state-baseline"}[method]
     payload = {
         "name": name,
         "pipeline_type": "batch",
@@ -167,46 +144,45 @@ def create_job(payload: dict) -> dict:
     return resp.json()
 
 
+CKPT_FILES = {"head": "checkpoint_id.txt", "knn": "knn_checkpoint_id.txt",
+              "baseline": "baseline_checkpoint_id.txt"}
+FT_CMDS = {"head": "--method head", "knn": "--method knn", "baseline": "--baseline"}
+
+
 def main() -> None:
     usage = f"Usage: {sys.argv[0]} [--baseline | --method head|knn] [checkpoint_id]"
     args = sys.argv[1:]
-    baseline = "--baseline" in args
-    args = [a for a in args if a != "--baseline"]
     method = "head"
+    if "--baseline" in args:
+        args.remove("--baseline")
+        method = "baseline"
     if "--method" in args:
         i = args.index("--method")
-        method = args[i + 1] if i + 1 < len(args) else ""
+        if method == "baseline" or i + 1 >= len(args):
+            raise SystemExit(usage)
+        method = args[i + 1]
         del args[i:i + 2]
-    if method not in ("head", "knn") or (baseline and args):
+    if method not in CKPT_FILES or len(args) > 1:
         raise SystemExit(usage)
 
-    checkpoint_id = None
-    if not baseline:
-        ckpt_file = "checkpoint_id.txt" if method == "head" else "knn_checkpoint_id.txt"
-        if args:
-            checkpoint_id = args[0]
-        else:
-            ckpt_path = os.path.join(DATA_DIR, ckpt_file)
-            if not os.path.exists(ckpt_path):
-                ft_cmd = "3_fine_tune/create_fine_tune_job.py" + ("" if method == "head" else " --method knn")
-                print(f"No checkpoint id. Run {ft_cmd} first,")
-                print(f"or pass one explicitly: {sys.argv[0]} --method {method} <checkpoint_id>")
-                print(f"Or run the legacy inline baseline: {sys.argv[0]} --baseline")
-                sys.exit(1)
-            with open(ckpt_path) as f:
-                checkpoint_id = f.read().strip()
-
-    if baseline:
-        mode = "baseline (few-shot KNN, inline)"
-    elif method == "head":
-        mode = "fine-tuned Omega head"
+    if args:
+        checkpoint_id = args[0]
     else:
-        mode = "fine-tuned KNN (stored train vectors)"
+        ckpt_path = os.path.join(DATA_DIR, CKPT_FILES[method])
+        if not os.path.exists(ckpt_path):
+            print(f"No checkpoint id. Run 3_fine_tune/create_fine_tune_job.py {FT_CMDS[method]} first,")
+            print(f"or pass one explicitly: {sys.argv[0]} {FT_CMDS[method]} <checkpoint_id>")
+            sys.exit(1)
+        with open(ckpt_path) as f:
+            checkpoint_id = f.read().strip()
+
+    mode = {"head": "fine-tuned Omega head", "knn": "KNN, train-split vectors",
+            "baseline": "baseline: few-shot KNN, nshot-split vectors"}[method]
     print("=" * 60)
     print(f" Machine State Inference ({mode})")
     print("=" * 60)
     print(f"  Endpoint:   {atai.BASE}")
-    print(f"  Checkpoint: {checkpoint_id or '(none — base model + KNN)'}")
+    print(f"  Checkpoint: {checkpoint_id}")
     print(f"  Inference:  {[f['file_id'] for f in INFERENCE_FILES]}")
 
     job = create_job(make_payload(checkpoint_id, method))
@@ -219,12 +195,8 @@ def main() -> None:
     if status != "COMPLETED":
         sys.exit(1)
 
-    if baseline:
-        filename = "baseline_inference_job_id.txt"
-    elif method == "head":
-        filename = "last_inference_job_id.txt"
-    else:
-        filename = "knn_inference_job_id.txt"
+    filename = {"head": "last_inference_job_id.txt", "knn": "knn_inference_job_id.txt",
+                "baseline": "baseline_inference_job_id.txt"}[method]
     job_id_path = os.path.join(DATA_DIR, filename)
     with open(job_id_path, "w") as f:
         f.write(job_id)

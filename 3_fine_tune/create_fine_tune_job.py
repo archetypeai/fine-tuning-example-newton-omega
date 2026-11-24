@@ -9,25 +9,33 @@ Newton/"fusion" example uses):
     GET  /fine-tuning/jobs/{id}            status
     GET  /fine-tuning/jobs/{id}/events|checkpoints
 
-Omega supports two fine-tuning methods, selectable with --method:
+Every Omega classifier is built by a fine-tuning job and used through its checkpoint;
+the Omega 1.5 encoder itself stays frozen. Three runs, same frozen embeddings:
+
+    --baseline      `knn` method on the small `nshot` split: few-shot reference
+    --method knn    `knn` method on the `train` split: 10x the reference vectors
+    --method head   `head` method on the `train` split: a trained classifier (default)
+
+Two methods:
 
     head (default)  Train a classification head on top of the frozen Omega 1.5
                     encoder (labeled train + validation CSVs, gradient descent).
                     Backed by the internal `fine-tuning-omega` pipeline.
-    knn             No gradient training: embed the same labeled training files
-                    once and store the vectors as a checkpoint. Inference re-fits
-                    a KNN from them. Backed by the internal `knn-fine-tuning-omega`
+    knn             Nothing is learned: embed the labeled files once and store the
+                    vectors as a checkpoint; inference votes among the nearest
+                    stored vectors. Backed by the internal `knn-fine-tuning-omega`
                     pipeline.
 
-Both methods consume the same train/validation splits, so the comparison isolates
-the classifier: stored-vector KNN vs a trained head over identical embeddings.
+--method knn and --method head use the same train/validation splits, so they isolate
+the classifier; --baseline vs --method knn isolates the amount of labeled data.
 
 Both produce an `ftj_...` job and a `ckp_...` checkpoint that plugs into the same
-`worker.fine_tune_checkpoint` port of the inference job. The head checkpoint id is
-written to data/checkpoint_id.txt (picked up by 4_inference by default); the knn
-checkpoint id to data/knn_checkpoint_id.txt (picked up by 4_inference --method knn).
+`worker.fine_tune_checkpoint` port of the inference job. Checkpoint ids go to
+data/checkpoint_id.txt (head), data/knn_checkpoint_id.txt (knn) and
+data/baseline_checkpoint_id.txt (baseline); 4_inference picks up the matching one.
 
 Usage:
+    python 3_fine_tune/create_fine_tune_job.py --baseline
     python 3_fine_tune/create_fine_tune_job.py [--method head|knn]
 """
 
@@ -61,18 +69,6 @@ TERMINAL = {"SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED", "CANCELED", "STOPPE
 SUCCESS = {"SUCCEEDED", "COMPLETED"}
 
 
-def load_knn_config() -> dict:
-    """Grid-search winner, shared with 4_inference. The head trains at its window so
-    baseline and head see identical embeddings; the knn method uses all of it."""
-    path = os.path.join(DATA_DIR, "best_knn_config.json")
-    if os.path.exists(path):
-        with open(path) as f:
-            return json.load(f)
-    print("  [note] no data/best_knn_config.json — run 4_inference/optimize_knn.py first;"
-          " falling back to w32/k11/cosine.")
-    return {"window_size": 32, "n_neighbors": 11, "metric": "cosine", "weights": "uniform"}
-
-
 def get_data_columns() -> list:
     sample = sorted(glob.glob(os.path.join(SUBSET_DIR, "swat_*_nshot_0.csv")))[0]
     with open(sample) as f:
@@ -92,8 +88,8 @@ def omega_files(split: str) -> list:
     return out
 
 
-def build_request(method: str) -> dict:
-    knn_cfg = load_knn_config()
+def build_request(method: str, reference: str = "train") -> dict:
+    knn_cfg = atai.knn_config()
     window = int(knn_cfg["window_size"])
     if method == "head":
         method_spec = {
@@ -128,10 +124,10 @@ def build_request(method: str) -> dict:
                 },
             },
         }
-        train, val = omega_files("train"), omega_files("tune")
+        train, val = omega_files(reference), omega_files("tune")
     method_spec["type"] = method
     return {
-        "name": f"swat-omega-{method}-fine-tune",
+        "name": f"swat-omega-{'baseline' if reference == 'nshot' else method}-fine-tune",
         "seed": SEED,
         "model": "omega",
         "method": method_spec,
@@ -148,8 +144,12 @@ def create_job(body: dict) -> dict:
     return r.json()
 
 
-def parse_method() -> str:
+def parse_args() -> tuple[str, str]:
+    """(method, reference split). --baseline = knn on the small nshot split."""
     args = sys.argv[1:]
+    usage = f"Usage: {sys.argv[0]} [--baseline | --method head|knn]"
+    if args == ["--baseline"]:
+        return "knn", "nshot"
     method = "head"
     if args:
         if args[0] == "--method" and len(args) == 2:
@@ -157,24 +157,26 @@ def parse_method() -> str:
         elif len(args) == 1 and args[0].startswith("--method="):
             method = args[0].split("=", 1)[1]
         else:
-            raise SystemExit(f"Usage: {sys.argv[0]} [--method head|knn]")
+            raise SystemExit(usage)
     if method not in ("head", "knn"):
-        raise SystemExit(f"Unknown method {method!r}. Usage: {sys.argv[0]} [--method head|knn]")
-    return method
+        raise SystemExit(f"Unknown method {method!r}. {usage}")
+    return method, "train"
 
 
 def main() -> None:
-    method = parse_method()
-    body = build_request(method)
+    method, reference = parse_args()
+    baseline = reference == "nshot"
+    body = build_request(method, reference)
     reader = body["method"][method]["reader"]
 
     title = ("Omega Head Fine-Tune" if method == "head"
-             else "Omega KNN Fine-Tune (stored-vector classifier, no gradient training)")
+             else "Omega Few-Shot KNN Baseline (stored vectors from the nshot split)" if baseline
+             else "Omega KNN Fine-Tune (stored vectors from the train split)")
     print("=" * 60)
     print(f" {title} via /fine-tuning/jobs (SWaT: {', '.join(CLASSES)})")
     print("=" * 60)
     print(f"  Endpoint: {atai.BASE}{FT}/jobs")
-    print(f"  Window:   {reader['window_size']} (matched to KNN grid winner) | seed: {SEED}")
+    print(f"  Window:   {reader['window_size']} (shared KNN config) | seed: {SEED}")
     if method == "knn":
         hp = body["method"]["knn"]["hyperparameters"]
         print(f"  KNN:      k={hp['n_neighbors']} {hp['metric']}/{hp['weights']}")
@@ -210,7 +212,8 @@ def main() -> None:
     # the knn worker saves a single checkpoint).
     best = max(checkpoints, key=lambda c: c.get("step", 0))
     checkpoint_id = best["id"]
-    ckpt_file = "checkpoint_id.txt" if method == "head" else "knn_checkpoint_id.txt"
+    ckpt_file = ("checkpoint_id.txt" if method == "head"
+                 else "baseline_checkpoint_id.txt" if baseline else "knn_checkpoint_id.txt")
     with open(os.path.join(DATA_DIR, ckpt_file), "w") as f:
         f.write(checkpoint_id)
     print(f"\nSaved checkpoint id: {checkpoint_id} (step {best.get('step')}) to data/{ckpt_file}")
@@ -219,6 +222,8 @@ def main() -> None:
             f.write(str(reader["window_size"]))
         print(f"Trained at window {reader['window_size']} (saved to data/finetune_window.txt)")
         print("Next: python 4_inference/create_inference_job.py")
+    elif baseline:
+        print("Next: python 4_inference/create_inference_job.py --baseline")
     else:
         print("Next: python 4_inference/create_inference_job.py --method knn")
 

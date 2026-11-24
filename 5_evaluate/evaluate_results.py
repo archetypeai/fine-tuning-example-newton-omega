@@ -13,8 +13,8 @@ Usage:
 
 With no args, scores the job in data/last_inference_job_id.txt. With --compare and
 no ids, reports every saved run it finds (needs at least two), deltas vs the first:
-    data/baseline_inference_job_id.txt   baseline (few-shot KNN, inline)
-    data/knn_inference_job_id.txt        fine-tuned KNN (stored train vectors)
+    data/baseline_inference_job_id.txt   baseline (few-shot KNN, nshot vectors)
+    data/knn_inference_job_id.txt        KNN (stored train vectors)
     data/last_inference_job_id.txt       fine-tuned head
 """
 
@@ -103,8 +103,8 @@ def main() -> None:
             runs = [(f"Job {i + 1} ({jid})", jid) for i, jid in enumerate(args)]
         else:
             runs = [(label, read_id(fname)) for label, fname in (
-                ("Baseline (few-shot KNN, inline)", "baseline_inference_job_id.txt"),
-                ("Fine-tuned KNN (train vectors)", "knn_inference_job_id.txt"),
+                ("Baseline (few-shot KNN, nshot)", "baseline_inference_job_id.txt"),
+                ("KNN (train vectors)", "knn_inference_job_id.txt"),
                 ("Fine-tuned head", "last_inference_job_id.txt"),
             )]
             runs = [(label, job_id) for label, job_id in runs if job_id]

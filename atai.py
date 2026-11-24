@@ -48,6 +48,18 @@ BASE = api_base(os.environ.get("ATAI_API_ENDPOINT", ""))
 AUTH = {"Authorization": f"Bearer {os.environ.get('ATAI_API_KEY', '')}"}
 
 
+# KNN settings shared by every run (window also used by the head). A fixed config
+# from an earlier grid search on this data; tune your own with the OSM agent's
+# Optimizations API, or drop a data/best_knn_config.json to override.
+KNN_DEFAULT = {"window_size": 128, "n_neighbors": 15, "metric": "cosine", "weights": "uniform"}
+
+
+def knn_config() -> dict:
+    import json
+    path = DATA_DIR / "best_knn_config.json"
+    return {**KNN_DEFAULT, **json.loads(path.read_text())} if path.exists() else dict(KNN_DEFAULT)
+
+
 def env(key: str, default: str | None = None) -> str | None:
     return os.environ.get(key, default)
 
