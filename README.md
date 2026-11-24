@@ -25,8 +25,8 @@ sensor window → [Omega 1.5 encoder, frozen] → embedding → [head] → norma
 ```
 
 The **head** is a small neural network with its own weights, trained on your labelled
-windows by a fine-tuning job. "Fine-tuning Omega" therefore means fine-tuning the head:
-the encoder never changes, which is also why it takes minutes, not hours.
+windows by a fine-tuning job. **Today, fine-tuning Omega trains a head only. The
+encoder's weights never change**, which is also why it takes minutes, not hours.
 
 This example trains the head twice, on a small and a large labelled split, to answer:
 **how much labelled data does a head need?**
