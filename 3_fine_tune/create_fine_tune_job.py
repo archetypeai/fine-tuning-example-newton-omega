@@ -12,9 +12,10 @@ Newton/"fusion" example uses):
 Every Omega classifier is built by a fine-tuning job and used through its checkpoint;
 the Omega 1.5 encoder itself stays frozen. Three runs, same frozen embeddings:
 
-    --baseline      `knn` method on the small `nshot` split: few-shot reference
-    --method knn    `knn` method on the `train` split: 10x the reference vectors
-    --method head   `head` method on the `train` split: a trained classifier (default)
+    --method head                 trained head on the `train` split (default)
+    --method head --split nshot   trained head on the small `nshot` split
+    --method knn                  KNN vectors from the `train` split
+    --baseline                    KNN vectors from the `nshot` split
 
 Two methods:
 
@@ -35,8 +36,8 @@ data/checkpoint_id.txt (head), data/knn_checkpoint_id.txt (knn) and
 data/baseline_checkpoint_id.txt (baseline); 4_inference picks up the matching one.
 
 Usage:
-    python 3_fine_tune/create_fine_tune_job.py --baseline
-    python 3_fine_tune/create_fine_tune_job.py [--method head|knn]
+    python 3_fine_tune/create_fine_tune_job.py [--method head|knn] [--split train|nshot]
+    python 3_fine_tune/create_fine_tune_job.py --baseline     # = --method knn --split nshot
 """
 
 import csv
@@ -103,7 +104,7 @@ def build_request(method: str, reference: str = "train") -> dict:
             },
         }
         # Labeled training set + validation/test set (required for omega).
-        train, val = omega_files("train"), omega_files("tune")
+        train, val = omega_files(reference), omega_files("tune")
     else:
         # Same labeled train/val files as the head method — the two fine-tuning
         # methods differ only in the classifier. Embedded densely (step 1) so KNN
@@ -127,7 +128,7 @@ def build_request(method: str, reference: str = "train") -> dict:
         train, val = omega_files(reference), omega_files("tune")
     method_spec["type"] = method
     return {
-        "name": f"swat-omega-{'baseline' if reference == 'nshot' else method}-fine-tune",
+        "name": f"swat-omega-{method}-{reference}-fine-tune",
         "seed": SEED,
         "model": "omega",
         "method": method_spec,
@@ -144,34 +145,16 @@ def create_job(body: dict) -> dict:
     return r.json()
 
 
-def parse_args() -> tuple[str, str]:
-    """(method, reference split). --baseline = knn on the small nshot split."""
-    args = sys.argv[1:]
-    usage = f"Usage: {sys.argv[0]} [--baseline | --method head|knn]"
-    if args == ["--baseline"]:
-        return "knn", "nshot"
-    method = "head"
-    if args:
-        if args[0] == "--method" and len(args) == 2:
-            method = args[1]
-        elif len(args) == 1 and args[0].startswith("--method="):
-            method = args[0].split("=", 1)[1]
-        else:
-            raise SystemExit(usage)
-    if method not in ("head", "knn"):
-        raise SystemExit(f"Unknown method {method!r}. {usage}")
-    return method, "train"
-
-
 def main() -> None:
-    method, reference = parse_args()
-    baseline = reference == "nshot"
+    method, reference, extra = atai.parse_run(sys.argv[1:])
+    if extra:
+        raise SystemExit(f"Unexpected arguments: {extra}")
+    run = atai.RUNS[(method, reference)]
     body = build_request(method, reference)
     reader = body["method"][method]["reader"]
 
-    title = ("Omega Head Fine-Tune" if method == "head"
-             else "Omega Few-Shot KNN Baseline (stored vectors from the nshot split)" if baseline
-             else "Omega KNN Fine-Tune (stored vectors from the train split)")
+    title = (f"Omega Head Fine-Tune ({reference} split)" if method == "head"
+             else f"Omega KNN Fine-Tune (stored vectors from the {reference} split)")
     print("=" * 60)
     print(f" {title} via /fine-tuning/jobs (SWaT: {', '.join(CLASSES)})")
     print("=" * 60)
@@ -212,8 +195,7 @@ def main() -> None:
     # the knn worker saves a single checkpoint).
     best = max(checkpoints, key=lambda c: c.get("step", 0))
     checkpoint_id = best["id"]
-    ckpt_file = ("checkpoint_id.txt" if method == "head"
-                 else "baseline_checkpoint_id.txt" if baseline else "knn_checkpoint_id.txt")
+    ckpt_file = run["ckpt"]
     with open(os.path.join(DATA_DIR, ckpt_file), "w") as f:
         f.write(checkpoint_id)
     print(f"\nSaved checkpoint id: {checkpoint_id} (step {best.get('step')}) to data/{ckpt_file}")
@@ -221,11 +203,7 @@ def main() -> None:
         with open(os.path.join(DATA_DIR, "finetune_window.txt"), "w") as f:
             f.write(str(reader["window_size"]))
         print(f"Trained at window {reader['window_size']} (saved to data/finetune_window.txt)")
-        print("Next: python 4_inference/create_inference_job.py")
-    elif baseline:
-        print("Next: python 4_inference/create_inference_job.py --baseline")
-    else:
-        print("Next: python 4_inference/create_inference_job.py --method knn")
+    print(f"Next: python 4_inference/create_inference_job.py {run['flags']}")
 
 
 if __name__ == "__main__":

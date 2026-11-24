@@ -6,14 +6,15 @@ Classifies the held-out SWaT eval files with a checkpoint produced by
 3_fine_tune/create_fine_tune_job.py. Every run uses one — the classifier is built
 by the fine-tuning job, never inside the batch job:
 
-    --method head (default)  the trained Omega head (data/checkpoint_id.txt)
-    --method knn             KNN vectors stored from the train split
-                             (data/knn_checkpoint_id.txt)
-    --baseline               KNN vectors stored from the small nshot split
-                             (data/baseline_checkpoint_id.txt)
+    --method head (default)       head trained on the train split
+    --method head --split nshot   head trained on the small nshot split
+    --method knn                  KNN vectors stored from the train split
+    --baseline                    KNN vectors stored from the nshot split
+
+Use the same flags you gave the fine-tune; the checkpoint id is read from data/.
 
 Usage:
-    python 4_inference/create_inference_job.py [--method head|knn] [checkpoint_id]
+    python 4_inference/create_inference_job.py [--method head|knn] [--split train|nshot] [checkpoint_id]
     python 4_inference/create_inference_job.py --baseline
 
 If checkpoint_id is omitted, it is read from the method's data/ file above.
@@ -21,6 +22,7 @@ If checkpoint_id is omitted, it is read from the method's data/ file above.
 
 import csv
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -86,7 +88,7 @@ N_SHOT_FILES = split_files("nshot", with_metadata=True)
 INFERENCE_FILES = split_files("eval", with_metadata=False)
 
 
-def make_payload(checkpoint_id: str | None, method: str) -> dict:
+def make_payload(checkpoint_id: str, method: str, label: str = "") -> dict:
     # The worker rebuilds the classifier from the checkpoint — trained head or
     # stored KNN vectors — and takes window_size/data_columns/KNN params from the
     # checkpoint's metadata, so classifier_config below is not used. Same encoder,
@@ -102,8 +104,7 @@ def make_payload(checkpoint_id: str | None, method: str) -> dict:
     cfg = atai.knn_config()
     window = finetune_window() if method == "head" else cfg["window_size"]
     knn = {k: cfg[k] for k in ("n_neighbors", "metric", "weights")}
-    name = {"head": "swat-machine-state-fine-tuned", "knn": "swat-machine-state-knn",
-            "baseline": "swat-machine-state-baseline"}[method]
+    name = "swat-machine-state-" + (re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or method)
     payload = {
         "name": name,
         "pipeline_type": "batch",
@@ -144,40 +145,22 @@ def create_job(payload: dict) -> dict:
     return resp.json()
 
 
-CKPT_FILES = {"head": "checkpoint_id.txt", "knn": "knn_checkpoint_id.txt",
-              "baseline": "baseline_checkpoint_id.txt"}
-FT_CMDS = {"head": "--method head", "knn": "--method knn", "baseline": "--baseline"}
-
-
 def main() -> None:
-    usage = f"Usage: {sys.argv[0]} [--baseline | --method head|knn] [checkpoint_id]"
-    args = sys.argv[1:]
-    method = "head"
-    if "--baseline" in args:
-        args.remove("--baseline")
-        method = "baseline"
-    if "--method" in args:
-        i = args.index("--method")
-        if method == "baseline" or i + 1 >= len(args):
-            raise SystemExit(usage)
-        method = args[i + 1]
-        del args[i:i + 2]
-    if method not in CKPT_FILES or len(args) > 1:
-        raise SystemExit(usage)
-
+    method, split, args = atai.parse_run(sys.argv[1:])
+    run = atai.RUNS[(method, split)]
+    if len(args) > 1:
+        raise SystemExit(f"Usage: {sys.argv[0]} [--baseline | --method head|knn [--split train|nshot]] [checkpoint_id]")
     if args:
         checkpoint_id = args[0]
     else:
-        ckpt_path = os.path.join(DATA_DIR, CKPT_FILES[method])
+        ckpt_path = os.path.join(DATA_DIR, run["ckpt"])
         if not os.path.exists(ckpt_path):
-            print(f"No checkpoint id. Run 3_fine_tune/create_fine_tune_job.py {FT_CMDS[method]} first,")
-            print(f"or pass one explicitly: {sys.argv[0]} {FT_CMDS[method]} <checkpoint_id>")
+            print(f"No checkpoint id. Run 3_fine_tune/create_fine_tune_job.py {run['flags']} first,")
+            print(f"or pass one explicitly: {sys.argv[0]} {run['flags']} <checkpoint_id>")
             sys.exit(1)
         with open(ckpt_path) as f:
             checkpoint_id = f.read().strip()
-
-    mode = {"head": "fine-tuned Omega head", "knn": "KNN, train-split vectors",
-            "baseline": "baseline: few-shot KNN, nshot-split vectors"}[method]
+    mode = run["label"]
     print("=" * 60)
     print(f" Machine State Inference ({mode})")
     print("=" * 60)
@@ -185,7 +168,7 @@ def main() -> None:
     print(f"  Checkpoint: {checkpoint_id}")
     print(f"  Inference:  {[f['file_id'] for f in INFERENCE_FILES]}")
 
-    job = create_job(make_payload(checkpoint_id, method))
+    job = create_job(make_payload(checkpoint_id, method, run["label"]))
     job_id = job["id"]
     print(f"  Job ID:     {job_id}")
     print(f"  Status:     {job['status']}")
@@ -195,8 +178,7 @@ def main() -> None:
     if status != "COMPLETED":
         sys.exit(1)
 
-    filename = {"head": "last_inference_job_id.txt", "knn": "knn_inference_job_id.txt",
-                "baseline": "baseline_inference_job_id.txt"}[method]
+    filename = run["job"]
     job_id_path = os.path.join(DATA_DIR, filename)
     with open(job_id_path, "w") as f:
         f.write(job_id)

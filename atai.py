@@ -60,6 +60,45 @@ def knn_config() -> dict:
     return {**KNN_DEFAULT, **json.loads(path.read_text())} if path.exists() else dict(KNN_DEFAULT)
 
 
+# The runs this example can make: (method, training split) -> files and labels.
+# --baseline is shorthand for --method knn --split nshot.
+RUNS = {
+    ("head", "train"): {"ckpt": "checkpoint_id.txt", "job": "last_inference_job_id.txt",
+                        "label": "Head (train)", "flags": "--method head"},
+    ("head", "nshot"): {"ckpt": "head_nshot_checkpoint_id.txt", "job": "head_nshot_inference_job_id.txt",
+                        "label": "Head (nshot)", "flags": "--method head --split nshot"},
+    ("knn", "train"): {"ckpt": "knn_checkpoint_id.txt", "job": "knn_inference_job_id.txt",
+                       "label": "KNN (train)", "flags": "--method knn"},
+    ("knn", "nshot"): {"ckpt": "baseline_checkpoint_id.txt", "job": "baseline_inference_job_id.txt",
+                       "label": "KNN baseline (nshot)", "flags": "--baseline"},
+}
+
+
+def parse_run(args: list[str]) -> tuple[str, str, list[str]]:
+    """(method, split, remaining args) from [--baseline | --method head|knn] [--split train|nshot]."""
+    args = list(args)
+    usage = "[--baseline | --method head|knn [--split train|nshot]]"
+    method, split = "head", "train"
+    if "--baseline" in args:
+        args.remove("--baseline")
+        method, split = "knn", "nshot"
+        if "--method" in args or "--split" in args:
+            raise SystemExit(f"--baseline takes no --method/--split. Usage: {usage}")
+    for flag in ("--method", "--split"):
+        if flag in args:
+            i = args.index(flag)
+            if i + 1 >= len(args):
+                raise SystemExit(f"Usage: {usage}")
+            if flag == "--method":
+                method = args[i + 1]
+            else:
+                split = args[i + 1]
+            del args[i:i + 2]
+    if (method, split) not in RUNS:
+        raise SystemExit(f"Unknown run --method {method} --split {split}. Usage: {usage}")
+    return method, split, args
+
+
 def env(key: str, default: str | None = None) -> str | None:
     return os.environ.get(key, default)
 

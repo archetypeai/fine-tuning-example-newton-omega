@@ -12,10 +12,8 @@ Usage:
     python 5_evaluate/evaluate_results.py --compare [job_id ...]
 
 With no args, scores the job in data/last_inference_job_id.txt. With --compare and
-no ids, reports every saved run it finds (needs at least two), deltas vs the first:
-    data/baseline_inference_job_id.txt   baseline (few-shot KNN, nshot vectors)
-    data/knn_inference_job_id.txt        KNN (stored train vectors)
-    data/last_inference_job_id.txt       fine-tuned head
+no ids, reports every saved run it finds (needs at least two), deltas vs the first,
+in the order KNN (nshot), KNN (train), Head (nshot), Head (train); see atai.RUNS.
 """
 
 import csv
@@ -102,11 +100,8 @@ def main() -> None:
         if args:
             runs = [(f"Job {i + 1} ({jid})", jid) for i, jid in enumerate(args)]
         else:
-            runs = [(label, read_id(fname)) for label, fname in (
-                ("Baseline (few-shot KNN, nshot)", "baseline_inference_job_id.txt"),
-                ("KNN (train vectors)", "knn_inference_job_id.txt"),
-                ("Fine-tuned head", "last_inference_job_id.txt"),
-            )]
+            order = [("knn", "nshot"), ("knn", "train"), ("head", "nshot"), ("head", "train")]
+            runs = [(atai.RUNS[k]["label"], read_id(atai.RUNS[k]["job"])) for k in order]
             runs = [(label, job_id) for label, job_id in runs if job_id]
         if len(runs) < 2:
             print("Need at least two runs to compare (pass job ids, or save runs via 4_inference).")
