@@ -16,6 +16,7 @@ Usage:
 """
 
 import csv
+import glob
 import os
 import re
 import sys
@@ -25,17 +26,10 @@ import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
 
 DATA_DIR = str(atai.DATA_DIR)
 
-OMEGA_15_BASE_MODEL_PATH = atai.env(
-    "OMEGA_15_BASE_MODEL_PATH",
-    # Shared marketplace depot — resolves across dev/stage/prod (matches the pipeline default).
-    "s3://atai-marketplace-model-depot/omega/1.5/model.pt",
-)
 
 POLL_INTERVAL_SEC = 5
 TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED", "CANCELED"}
 
-
-import glob
 
 SUBSET_DIR = str(atai.SUBSET_DIR)
 CLASSES = ("normal", "attack")
@@ -106,7 +100,6 @@ def make_payload(checkpoint_id: str, label: str) -> dict:
                 "parallelism": 1,
                 "config": {
                     "model_type": "omega_1_5_base",
-                    "omega_1_5": {"base_model_path": OMEGA_15_BASE_MODEL_PATH},
                     "reader_config": {
                         "window_size": window,
                         "step_size": EVAL_STEP,
