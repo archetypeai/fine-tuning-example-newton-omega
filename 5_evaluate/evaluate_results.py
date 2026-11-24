@@ -13,7 +13,7 @@ Usage:
 
 With no args, scores the job in data/last_inference_job_id.txt. With --compare and
 no ids, reports every saved run it finds (needs at least two), deltas vs the first,
-KNN (nshot), KNN (train), Head (nshot), Head (train); see atai.RUNS.
+Head (nshot) then Head (train); see atai.RUNS.
 """
 
 import csv
@@ -100,7 +100,7 @@ def main() -> None:
         if args:
             runs = [(f"Job {i + 1} ({jid})", jid) for i, jid in enumerate(args)]
         else:
-            runs = [(atai.RUNS[k]["label"], read_id(atai.RUNS[k]["job"])) for k in atai.RUN_ORDER]
+            runs = [(atai.RUNS[k]["label"], read_id(atai.RUNS[k]["job"])) for k in ("nshot", "train")]
             runs = [(label, job_id) for label, job_id in runs if job_id]
         if len(runs) < 2:
             print("Need at least two runs to compare (pass job ids, or save runs via 4_inference).")

@@ -99,10 +99,10 @@ def create_job(body: dict) -> dict:
 
 
 def main() -> None:
-    (_, split), extra = atai.parse_run(sys.argv[1:], allow_knn=False)
+    split, extra = atai.parse_split(sys.argv[1:])
     if extra:
         raise SystemExit(f"Unexpected arguments: {extra}")
-    run = atai.RUNS[("head", split)]
+    run = atai.RUNS[split]
     body = build_request(split)
     reader = body["method"]["head"]["reader"]
 
