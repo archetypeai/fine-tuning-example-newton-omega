@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -31,7 +32,15 @@ def _load_dotenv() -> None:
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, _, v = line.partition("=")
-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            shell = os.environ.get(k)
+            if shell is not None and shell != v and k.startswith("ATAI_"):
+                # The shell wins over .env; say so, since it silently points
+                # requests at another environment or key.
+                shown = shell if k == "ATAI_API_ENDPOINT" else shell[:6] + "…"
+                print(f"[atai] {k} from your shell ({shown}) overrides .env. "
+                      f"Run `unset {k}` to use .env.", file=sys.stderr)
+            os.environ.setdefault(k, v)
 
 
 _load_dotenv()
