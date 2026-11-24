@@ -86,6 +86,10 @@ def parse_split(args: list[str]) -> tuple[str, list[str]]:
         del args[i:i + 2]
     if split not in RUNS:
         raise SystemExit("Usage: [--split train|nshot]")
+    unknown = [a for a in args if a.startswith("--")]
+    if unknown:
+        raise SystemExit(f"Unknown option {unknown[0]}. This example fine-tunes the head only; "
+                         "KNN (no fine-tune) belongs to the batch examples. Usage: [--split train|nshot]")
     return split, args
 
 
