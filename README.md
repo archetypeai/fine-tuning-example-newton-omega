@@ -56,13 +56,14 @@ it and the numbers can shift — check that line before comparing.
 
 | Step | Command | What it does |
 |------|---------|--------------|
-| 1. Prepare | — (splits are committed in `data/subset/`) | See [Getting the data](#getting-the-data) to regenerate |
-| 2. Upload | `python 2_upload/upload_files.py` | Upload the 24 CSVs (skips any already uploaded) |
-| 3. Fine-tune | `python 3_fine_tune/create_fine_tune_job.py`<br>`python 3_fine_tune/create_fine_tune_job.py --split nshot` | Train a head on `train` (~4 min), and one on the small `nshot` split (~1 min). Each saves its `ckp_…` checkpoint |
-| 4. Inference | `python 4_inference/create_inference_job.py`<br>`python 4_inference/create_inference_job.py --split nshot` | Classify the held-out `eval` set with each head (~7 min each) |
-| 5. Evaluate | `python 5_evaluate/evaluate_results.py --compare` | Accuracy, confusion matrix and per-class P/R/F1 for both heads |
+| 1. Upload | `python 2_upload/upload_files.py` | Upload the 24 CSVs in `data/subset/` (skips any already uploaded) |
+| 2. Fine-tune | `python 3_fine_tune/create_fine_tune_job.py`<br>`python 3_fine_tune/create_fine_tune_job.py --split nshot` | Train a head on `train` (~4 min), and one on the small `nshot` split (~1 min). Each saves its `ckp_…` checkpoint |
+| 3. Inference | `python 4_inference/create_inference_job.py`<br>`python 4_inference/create_inference_job.py --split nshot` | Classify the held-out `eval` set with each head (~7 min each) |
+| 4. Evaluate | `python 5_evaluate/evaluate_results.py --compare` | Accuracy, confusion matrix and per-class P/R/F1 for both heads |
 
-Use the same `--split` for a run's fine-tune and its inference. The two runs don't
+The data splits are committed, so there's no prepare step; see
+[Getting the data](#getting-the-data) to regenerate them. Use the same `--split` for a
+run's fine-tune and its inference. The two runs don't
 share any state, so you can run them in parallel terminals. State flows through small
 files in `data/` (`checkpoint_id.txt`, `head_nshot_checkpoint_id.txt`,
 `finetune_window.txt`, `*_inference_job_id.txt`).
@@ -231,8 +232,9 @@ There's no `fine_tuned_model` name to reference; you attach the checkpoint id di
   `method.type: "knn"`, but its pipeline (`knn-fine-tuning-omega`) wasn't carried into
   platform 2.0.1, and its job fails to start (`ImagePullBackOff`). KNN runs in the batch
   job instead (see [The idea](#the-idea)).
-- The fine-tuned head is reachable through batch jobs, **not** the Direct Query or
-  Inference APIs.
+- **A fine-tuned head runs only in `machine-state-classification` batch jobs.** The
+  Direct Query and Inference APIs serve the base Omega, and no agent node loads a
+  fine-tuned head (agents fit their own kNN / centroid / LOF heads).
 - `FILE_SUFFIX` (in `.env`) appends a tag to file ids so changed data can be uploaded
   under new ids — a file id is the file name, and re-uploading an existing name is
   skipped.
