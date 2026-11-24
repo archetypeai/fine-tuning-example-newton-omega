@@ -3,15 +3,17 @@
 Classify the held-out SWaT eval files with a fine-tuned Omega head.
 
 Runs a `machine-state-classification` batch job: it windows each eval CSV, embeds
-every window with the frozen Omega 1.5 encoder, and labels it with the head from
-the checkpoint attached on `worker.fine_tune_checkpoint`.
+every window with the frozen Omega 1.5 encoder, and labels it with a classifier:
 
-    (default)        head trained on the train split  (data/checkpoint_id.txt)
-    --split nshot    head trained on the nshot split  (data/head_nshot_checkpoint_id.txt)
+    --baseline           KNN built inside the job from the nshot files (no fine-tune)
+    --knn --split train  KNN built inside the job from the train files (no fine-tune)
+    --split nshot        head trained on the nshot split (data/head_nshot_checkpoint_id.txt)
+    (default)            head trained on the train split (data/checkpoint_id.txt)
 
-Use the same --split you gave 3_fine_tune.
+For a head, use the same --split you gave 3_fine_tune.
 
 Usage:
+    python 4_inference/create_inference_job.py --baseline | --knn --split train
     python 4_inference/create_inference_job.py [--split train|nshot] [checkpoint_id]
 """
 
@@ -71,24 +73,24 @@ def split_files(split: str, with_metadata: bool) -> list:
     return files
 
 
-# worker.n_shots is a REQUIRED input of the pipeline (it's the KNN reference when no
-# checkpoint is attached); with a head checkpoint the worker ignores it. Only the
-# eval files are scored.
-N_SHOT_FILES = split_files("nshot", with_metadata=True)
+# worker.n_shots is a REQUIRED input: the labelled reference a KNN run is built from.
+# With a head checkpoint attached the worker ignores it. Only the eval files are scored.
 INFERENCE_FILES = split_files("eval", with_metadata=False)
 
 
-def make_payload(checkpoint_id: str, label: str) -> dict:
-    # The worker rebuilds the head from the checkpoint and classifies every window
-    # of the eval files with it; classifier_config (KNN) is not used on this path.
+def make_payload(checkpoint_id: str | None, label: str, split: str = "nshot") -> dict:
+    """With a checkpoint, the worker loads the head from it and classifies with that.
+    Without one (the baseline), it embeds the n-shot files and classifies by KNN vote
+    using classifier_config."""
     inputs = {
         "worker.inference": INFERENCE_FILES,
-        "worker.n_shots": N_SHOT_FILES,
-        "worker.fine_tune_checkpoint": [
-            {"kind": "checkpoint", "checkpoint_id": checkpoint_id, "metadata": {}}
-        ],
+        "worker.n_shots": split_files(split, with_metadata=True),
     }
-    window = finetune_window()
+    if checkpoint_id:
+        inputs["worker.fine_tune_checkpoint"] = [
+            {"kind": "checkpoint", "checkpoint_id": checkpoint_id, "metadata": {}}
+        ]
+    window = finetune_window() if checkpoint_id else atai.WINDOW
     name = "swat-machine-state-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
     payload = {
         "name": name,
@@ -106,6 +108,7 @@ def make_payload(checkpoint_id: str, label: str) -> dict:
                         "timestamp_column": "timestamp",
                         "data_columns": get_data_columns(),
                     },
+                    "classifier_config": atai.KNN,
                     "batch_size": 32,
                     "data_source": {"source_type": "s3"},
                     "flush_every_n_iteration": 100,
@@ -129,13 +132,15 @@ def create_job(payload: dict) -> dict:
 
 
 def main() -> None:
-    split, args = atai.parse_split(sys.argv[1:])
-    run = atai.RUNS[split]
-    if len(args) > 1:
-        raise SystemExit(f"Usage: {sys.argv[0]} [--split train|nshot] [checkpoint_id]")
+    key, args = atai.parse_run(sys.argv[1:])
+    classifier, split = key
+    run = atai.RUNS[key]
+    if len(args) > 1 or (classifier == "knn" and args):
+        raise SystemExit(f"Usage: {sys.argv[0]} {atai.USAGE} [checkpoint_id]")
+    checkpoint_id = None
     if args:
         checkpoint_id = args[0]
-    else:
+    elif run["ckpt"]:
         ckpt_path = os.path.join(DATA_DIR, run["ckpt"])
         if not os.path.exists(ckpt_path):
             print(f"No checkpoint id. Run 3_fine_tune/create_fine_tune_job.py {run['flags']} first,".replace("  ", " "))
@@ -148,10 +153,12 @@ def main() -> None:
     print(f" Machine State Inference ({mode})")
     print("=" * 60)
     print(f"  Endpoint:   {atai.BASE}")
-    print(f"  Checkpoint: {checkpoint_id}")
+    print(f"  Checkpoint: {checkpoint_id or f'(none: KNN built from the {split} files)'}")
     print(f"  Inference:  {[f['file_id'] for f in INFERENCE_FILES]}")
 
-    job = create_job(make_payload(checkpoint_id, run["label"]))
+    # A KNN run uses its split as the reference; a head run sends the small nshot
+    # files only because the input is required (they are ignored).
+    job = create_job(make_payload(checkpoint_id, run["label"], split if classifier == "knn" else "nshot"))
     job_id = job["id"]
     print(f"  Job ID:     {job_id}")
     print(f"  Status:     {job['status']}")
@@ -167,7 +174,7 @@ def main() -> None:
         f.write(job_id)
     print(f"Saved job id to {job_id_path}")
     print(f"Next: python 5_evaluate/evaluate_results.py {job_id}")
-    print("  or: python 5_evaluate/evaluate_results.py --compare   (head on nshot vs head on train)")
+    print("  or: python 5_evaluate/evaluate_results.py --compare   (every saved run)")
 
 
 if __name__ == "__main__":

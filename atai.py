@@ -57,36 +57,58 @@ BASE = api_base(os.environ.get("ATAI_API_ENDPOINT", ""))
 AUTH = {"Authorization": f"Bearer {os.environ.get('ATAI_API_KEY', '')}"}
 
 
-# Window the head trains and infers at (128 won an earlier sweep on this data).
+# Window every run uses (128 won an earlier sweep on this data).
 WINDOW = 128
 
-# The two runs: the same head method, trained on a small or a large labelled split.
+# KNN settings for the baseline (no fine-tune: the batch job builds the KNN itself
+# from the n-shot files). k=15 / cosine won the same sweep.
+KNN = {"n_neighbors": 15, "metric": "cosine", "weights": "uniform"}
+
+# The runs: classifier x labelled split. KNN needs no fine-tune (the batch job builds
+# it from the split's files passed as n_shots); the head is fine-tuned on the split.
 RUNS = {
-    "train": {"ckpt": "checkpoint_id.txt", "job": "last_inference_job_id.txt",
-              "label": "Head (train)", "flags": ""},
-    "nshot": {"ckpt": "head_nshot_checkpoint_id.txt", "job": "head_nshot_inference_job_id.txt",
-              "label": "Head (nshot)", "flags": "--split nshot"},
+    ("knn", "nshot"): {"ckpt": None, "job": "baseline_inference_job_id.txt",
+                       "label": "KNN (nshot)", "flags": "--baseline"},
+    ("knn", "train"): {"ckpt": None, "job": "knn_train_inference_job_id.txt",
+                       "label": "KNN (train)", "flags": "--knn --split train"},
+    ("head", "nshot"): {"ckpt": "head_nshot_checkpoint_id.txt", "job": "head_nshot_inference_job_id.txt",
+                        "label": "Head (nshot)", "flags": "--split nshot"},
+    ("head", "train"): {"ckpt": "checkpoint_id.txt", "job": "last_inference_job_id.txt",
+                        "label": "Head (train)", "flags": ""},
 }
+RUN_ORDER = [("knn", "nshot"), ("knn", "train"), ("head", "nshot"), ("head", "train")]
+USAGE = "[--baseline | --knn --split nshot|train | --split nshot|train]"
 
 
-def parse_split(args: list[str]) -> tuple[str, list[str]]:
-    """(split, remaining args) from [--split train|nshot]. `--method head` is accepted
-    and ignored; the head is the only method this example runs."""
+def parse_run(args: list[str], allow_knn: bool = True) -> tuple[tuple[str, str], list[str]]:
+    """((classifier, split), remaining args). --baseline = --knn --split nshot.
+    `--method head` is accepted and ignored."""
     args = list(args)
     if "--method" in args:
         i = args.index("--method")
         if args[i + 1:i + 2] != ["head"]:
             raise SystemExit("This example fine-tunes the head only (`--method head`). "
-                             "KNN runs inside machine-state-classification with no fine-tuning.")
+                             "KNN needs no fine-tune: use 4_inference --knn / --baseline.")
         del args[i:i + 2]
-    split = "train"
+    classifier, split = "head", "train"
+    if "--baseline" in args:
+        args.remove("--baseline")
+        if "--split" in args or "--knn" in args:
+            raise SystemExit(f"--baseline is --knn --split nshot. Usage: {USAGE}")
+        classifier, split = "knn", "nshot"
+    if "--knn" in args:
+        args.remove("--knn")
+        classifier = "knn"
     if "--split" in args:
         i = args.index("--split")
         split = args[i + 1] if i + 1 < len(args) else ""
         del args[i:i + 2]
-    if split not in RUNS:
-        raise SystemExit("Usage: [--split train|nshot]")
-    return split, args
+    if (classifier, split) not in RUNS:
+        raise SystemExit(f"Usage: {USAGE}")
+    if classifier == "knn" and not allow_knn:
+        raise SystemExit("KNN has no fine-tune step: run "
+                         f"`python 4_inference/create_inference_job.py {RUNS[(classifier, split)]['flags']}`.")
+    return (classifier, split), args
 
 
 def env(key: str, default: str | None = None) -> str | None:
