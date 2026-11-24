@@ -13,7 +13,7 @@ Usage:
 
 With no args, scores the job in data/last_inference_job_id.txt. With --compare and
 no ids, reports every saved run it finds (needs at least two), deltas vs the first,
-in the order KNN (nshot), KNN (train), Head (nshot), Head (train); see atai.RUNS.
+Head (nshot) then Head (train); see atai.RUNS.
 """
 
 import csv
@@ -100,8 +100,7 @@ def main() -> None:
         if args:
             runs = [(f"Job {i + 1} ({jid})", jid) for i, jid in enumerate(args)]
         else:
-            order = [("knn", "nshot"), ("knn", "train"), ("head", "nshot"), ("head", "train")]
-            runs = [(atai.RUNS[k]["label"], read_id(atai.RUNS[k]["job"])) for k in order]
+            runs = [(atai.RUNS[k]["label"], read_id(atai.RUNS[k]["job"])) for k in ("nshot", "train")]
             runs = [(label, job_id) for label, job_id in runs if job_id]
         if len(runs) < 2:
             print("Need at least two runs to compare (pass job ids, or save runs via 4_inference).")
@@ -130,7 +129,7 @@ def main() -> None:
     else:
         job_id = read_id("last_inference_job_id.txt")
         if not job_id:
-            print(f"Usage: {sys.argv[0]} <job_id>  |  --compare <baseline> <finetuned>")
+            print(f"Usage: {sys.argv[0]} <job_id>  |  --compare <job_id> <job_id>")
             sys.exit(1)
 
     print_report(job_id, score(collect_pairs(job_id)))

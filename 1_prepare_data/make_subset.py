@@ -14,10 +14,10 @@ opaque string, so a genuine date carries through cleanly.
 
 Four disjoint splits are carved from the same distribution, all z-scored using
 statistics computed across normal + attack records (matching batch-examples-swat):
-  - nshot : few-shot KNN reference (n_shots) for baseline + grid search
+  - nshot : small training split (~2k rows/class) for the few-shot head run
   - train : fine-tune training set
-  - tune  : fine-tune validation set    + KNN grid-search scoring (model selection)
-  - eval  : held-out test set, scored once for both baseline and fine-tuned
+  - tune  : fine-tune validation set (model selection)
+  - eval  : held-out test set, scored once for every run
 
 Attack data is the limiting resource (~54.6k Attack rows total in SWaT), so the
 split sizes are bounded accordingly.

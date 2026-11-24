@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
 """
-Create and monitor a Machine State inference job.
+Classify the held-out SWaT eval files with a fine-tuned Omega head.
 
-Classifies the held-out SWaT eval files with a checkpoint produced by
-3_fine_tune/create_fine_tune_job.py. Every run uses one — the classifier is built
-by the fine-tuning job, never inside the batch job:
+Runs a `machine-state-classification` batch job: it windows each eval CSV, embeds
+every window with the frozen Omega 1.5 encoder, and labels it with the head from
+the checkpoint attached on `worker.fine_tune_checkpoint`.
 
-    --method head (default)       head trained on the train split
-    --method head --split nshot   head trained on the small nshot split
-    --method knn                  KNN vectors stored from the train split
-    --baseline                    KNN vectors stored from the nshot split
+    (default)        head trained on the train split  (data/checkpoint_id.txt)
+    --split nshot    head trained on the nshot split  (data/head_nshot_checkpoint_id.txt)
 
-Use the same flags you gave the fine-tune; the checkpoint id is read from data/.
+Use the same --split you gave 3_fine_tune.
 
 Usage:
-    python 4_inference/create_inference_job.py [--method head|knn] [--split train|nshot] [checkpoint_id]
-    python 4_inference/create_inference_job.py --baseline
-
-If checkpoint_id is omitted, it is read from the method's data/ file above.
+    python 4_inference/create_inference_job.py [--split train|nshot] [checkpoint_id]
 """
 
 import csv
@@ -59,7 +54,7 @@ def finetune_window() -> int:
     if os.path.exists(path):
         with open(path) as f:
             return int(f.read().strip())
-    return 32
+    return atai.WINDOW
 
 
 def get_data_columns() -> list:
@@ -82,29 +77,25 @@ def split_files(split: str, with_metadata: bool) -> list:
     return files
 
 
-# worker.n_shots is still a REQUIRED input of the pipeline, but the worker ignores
-# it when a checkpoint is attached (always, here). The eval set is what's scored.
+# worker.n_shots is a REQUIRED input of the pipeline (it's the KNN reference when no
+# checkpoint is attached); with a head checkpoint the worker ignores it. Only the
+# eval files are scored.
 N_SHOT_FILES = split_files("nshot", with_metadata=True)
 INFERENCE_FILES = split_files("eval", with_metadata=False)
 
 
-def make_payload(checkpoint_id: str, method: str, label: str = "") -> dict:
-    # The worker rebuilds the classifier from the checkpoint — trained head or
-    # stored KNN vectors — and takes window_size/data_columns/KNN params from the
-    # checkpoint's metadata, so classifier_config below is not used. Same encoder,
-    # same eval set throughout — only the checkpoint differs.
+def make_payload(checkpoint_id: str, label: str) -> dict:
+    # The worker rebuilds the head from the checkpoint and classifies every window
+    # of the eval files with it; classifier_config (KNN) is not used on this path.
     inputs = {
         "worker.inference": INFERENCE_FILES,
         "worker.n_shots": N_SHOT_FILES,
+        "worker.fine_tune_checkpoint": [
+            {"kind": "checkpoint", "checkpoint_id": checkpoint_id, "metadata": {}}
+        ],
     }
-    inputs["worker.fine_tune_checkpoint"] = [
-        {"kind": "checkpoint", "checkpoint_id": checkpoint_id, "metadata": {}}
-    ]
-
-    cfg = atai.knn_config()
-    window = finetune_window() if method == "head" else cfg["window_size"]
-    knn = {k: cfg[k] for k in ("n_neighbors", "metric", "weights")}
-    name = "swat-machine-state-" + (re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or method)
+    window = finetune_window()
+    name = "swat-machine-state-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
     payload = {
         "name": name,
         "pipeline_type": "batch",
@@ -122,7 +113,6 @@ def make_payload(checkpoint_id: str, method: str, label: str = "") -> dict:
                         "timestamp_column": "timestamp",
                         "data_columns": get_data_columns(),
                     },
-                    "classifier_config": knn,
                     "batch_size": 32,
                     "data_source": {"source_type": "s3"},
                     "flush_every_n_iteration": 100,
@@ -146,17 +136,17 @@ def create_job(payload: dict) -> dict:
 
 
 def main() -> None:
-    method, split, args = atai.parse_run(sys.argv[1:])
-    run = atai.RUNS[(method, split)]
+    split, args = atai.parse_split(sys.argv[1:])
+    run = atai.RUNS[split]
     if len(args) > 1:
-        raise SystemExit(f"Usage: {sys.argv[0]} [--baseline | --method head|knn [--split train|nshot]] [checkpoint_id]")
+        raise SystemExit(f"Usage: {sys.argv[0]} [--split train|nshot] [checkpoint_id]")
     if args:
         checkpoint_id = args[0]
     else:
         ckpt_path = os.path.join(DATA_DIR, run["ckpt"])
         if not os.path.exists(ckpt_path):
-            print(f"No checkpoint id. Run 3_fine_tune/create_fine_tune_job.py {run['flags']} first,")
-            print(f"or pass one explicitly: {sys.argv[0]} {run['flags']} <checkpoint_id>")
+            print(f"No checkpoint id. Run 3_fine_tune/create_fine_tune_job.py {run['flags']} first,".replace("  ", " "))
+            print(f"or pass one explicitly: {sys.argv[0]} {run['flags']} <checkpoint_id>".replace("  ", " "))
             sys.exit(1)
         with open(ckpt_path) as f:
             checkpoint_id = f.read().strip()
@@ -168,7 +158,7 @@ def main() -> None:
     print(f"  Checkpoint: {checkpoint_id}")
     print(f"  Inference:  {[f['file_id'] for f in INFERENCE_FILES]}")
 
-    job = create_job(make_payload(checkpoint_id, method, run["label"]))
+    job = create_job(make_payload(checkpoint_id, run["label"]))
     job_id = job["id"]
     print(f"  Job ID:     {job_id}")
     print(f"  Status:     {job['status']}")
@@ -184,7 +174,7 @@ def main() -> None:
         f.write(job_id)
     print(f"Saved job id to {job_id_path}")
     print(f"Next: python 5_evaluate/evaluate_results.py {job_id}")
-    print("  or: python 5_evaluate/evaluate_results.py --compare   (baseline vs fine-tuned)")
+    print("  or: python 5_evaluate/evaluate_results.py --compare   (head on nshot vs head on train)")
 
 
 if __name__ == "__main__":

@@ -48,55 +48,36 @@ BASE = api_base(os.environ.get("ATAI_API_ENDPOINT", ""))
 AUTH = {"Authorization": f"Bearer {os.environ.get('ATAI_API_KEY', '')}"}
 
 
-# KNN settings shared by every run (window also used by the head). A fixed config
-# from an earlier grid search on this data; tune your own with the OSM agent's
-# Optimizations API, or drop a data/best_knn_config.json to override.
-KNN_DEFAULT = {"window_size": 128, "n_neighbors": 15, "metric": "cosine", "weights": "uniform"}
+# Window the head trains and infers at (128 won an earlier sweep on this data).
+WINDOW = 128
 
-
-def knn_config() -> dict:
-    import json
-    path = DATA_DIR / "best_knn_config.json"
-    return {**KNN_DEFAULT, **json.loads(path.read_text())} if path.exists() else dict(KNN_DEFAULT)
-
-
-# The runs this example can make: (method, training split) -> files and labels.
-# --baseline is shorthand for --method knn --split nshot.
+# The two runs: the same head method, trained on a small or a large labelled split.
 RUNS = {
-    ("head", "train"): {"ckpt": "checkpoint_id.txt", "job": "last_inference_job_id.txt",
-                        "label": "Head (train)", "flags": "--method head"},
-    ("head", "nshot"): {"ckpt": "head_nshot_checkpoint_id.txt", "job": "head_nshot_inference_job_id.txt",
-                        "label": "Head (nshot)", "flags": "--method head --split nshot"},
-    ("knn", "train"): {"ckpt": "knn_checkpoint_id.txt", "job": "knn_inference_job_id.txt",
-                       "label": "KNN (train)", "flags": "--method knn"},
-    ("knn", "nshot"): {"ckpt": "baseline_checkpoint_id.txt", "job": "baseline_inference_job_id.txt",
-                       "label": "KNN baseline (nshot)", "flags": "--baseline"},
+    "train": {"ckpt": "checkpoint_id.txt", "job": "last_inference_job_id.txt",
+              "label": "Head (train)", "flags": ""},
+    "nshot": {"ckpt": "head_nshot_checkpoint_id.txt", "job": "head_nshot_inference_job_id.txt",
+              "label": "Head (nshot)", "flags": "--split nshot"},
 }
 
 
-def parse_run(args: list[str]) -> tuple[str, str, list[str]]:
-    """(method, split, remaining args) from [--baseline | --method head|knn] [--split train|nshot]."""
+def parse_split(args: list[str]) -> tuple[str, list[str]]:
+    """(split, remaining args) from [--split train|nshot]. `--method head` is accepted
+    and ignored; the head is the only method this example runs."""
     args = list(args)
-    usage = "[--baseline | --method head|knn [--split train|nshot]]"
-    method, split = "head", "train"
-    if "--baseline" in args:
-        args.remove("--baseline")
-        method, split = "knn", "nshot"
-        if "--method" in args or "--split" in args:
-            raise SystemExit(f"--baseline takes no --method/--split. Usage: {usage}")
-    for flag in ("--method", "--split"):
-        if flag in args:
-            i = args.index(flag)
-            if i + 1 >= len(args):
-                raise SystemExit(f"Usage: {usage}")
-            if flag == "--method":
-                method = args[i + 1]
-            else:
-                split = args[i + 1]
-            del args[i:i + 2]
-    if (method, split) not in RUNS:
-        raise SystemExit(f"Unknown run --method {method} --split {split}. Usage: {usage}")
-    return method, split, args
+    if "--method" in args:
+        i = args.index("--method")
+        if args[i + 1:i + 2] != ["head"]:
+            raise SystemExit("This example fine-tunes the head only (`--method head`). "
+                             "KNN runs inside machine-state-classification with no fine-tuning.")
+        del args[i:i + 2]
+    split = "train"
+    if "--split" in args:
+        i = args.index("--split")
+        split = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+    if split not in RUNS:
+        raise SystemExit("Usage: [--split train|nshot]")
+    return split, args
 
 
 def env(key: str, default: str | None = None) -> str | None:

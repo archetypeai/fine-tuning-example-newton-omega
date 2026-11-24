@@ -1,43 +1,22 @@
 #!/usr/bin/env python3
 """
-Create and monitor an Omega fine-tuning job via the canonical fine-tuning API.
+Fine-tune an Omega 1.5 classification head via the canonical fine-tuning API.
 
-Uses the OpenAI-style fine-tuning service (the same one the Console uses, and the
-Newton/"fusion" example uses):
-
-    POST /fine-tuning/jobs                 create the job  (model="omega")
+    POST /fine-tuning/jobs                 create the job (model="omega", method head)
     GET  /fine-tuning/jobs/{id}            status
     GET  /fine-tuning/jobs/{id}/events|checkpoints
 
-Every Omega classifier is built by a fine-tuning job and used through its checkpoint;
-the Omega 1.5 encoder itself stays frozen. Three runs, same frozen embeddings:
+The head is a small network trained on frozen Omega 1.5 embeddings of labelled CSVs
+(the encoder's weights never change). Backed by the `fine-tuning-omega` pipeline.
+Two runs, same method and validation split, different amounts of labelled data:
 
-    --method head                 trained head on the `train` split (default)
-    --method head --split nshot   trained head on the small `nshot` split
-    --method knn                  KNN vectors from the `train` split
-    --baseline                    KNN vectors from the `nshot` split
+    (default)        train split, ~20k rows/class  -> data/checkpoint_id.txt
+    --split nshot    nshot split, ~2k rows/class   -> data/head_nshot_checkpoint_id.txt
 
-Two methods:
-
-    head (default)  Train a classification head on top of the frozen Omega 1.5
-                    encoder (labeled train + validation CSVs, gradient descent).
-                    Backed by the internal `fine-tuning-omega` pipeline.
-    knn             Nothing is learned: embed the labeled files once and store the
-                    vectors as a checkpoint; inference votes among the nearest
-                    stored vectors. Backed by the internal `knn-fine-tuning-omega`
-                    pipeline.
-
---method knn and --method head use the same train/validation splits, so they isolate
-the classifier; --baseline vs --method knn isolates the amount of labeled data.
-
-Both produce an `ftj_...` job and a `ckp_...` checkpoint that plugs into the same
-`worker.fine_tune_checkpoint` port of the inference job. Checkpoint ids go to
-data/checkpoint_id.txt (head), data/knn_checkpoint_id.txt (knn) and
-data/baseline_checkpoint_id.txt (baseline); 4_inference picks up the matching one.
+The checkpoint (`ckp_...`) is what 4_inference attaches to the batch job.
 
 Usage:
-    python 3_fine_tune/create_fine_tune_job.py [--method head|knn] [--split train|nshot]
-    python 3_fine_tune/create_fine_tune_job.py --baseline     # = --method knn --split nshot
+    python 3_fine_tune/create_fine_tune_job.py [--split train|nshot]
 """
 
 import csv
@@ -59,7 +38,7 @@ CLASSES = ("normal", "attack")
 # Must match FILE_SUFFIX used at upload time (platform file_ids are immutable).
 FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
 # Optional reproducibility seed (Denis: omega results vary by seed; pin for repeatability).
-# Default seed 0: in a 5-seed sweep it beat the KNN baseline by the widest margin
+# Default seed 0: in a July 5-seed sweep it beat a few-shot KNN by the widest margin
 # (macro-F1 0.918 vs 0.796); most seeds win ~0.90-0.92, but a few (e.g. 42) underfit
 # this split. Override with OMEGA_FT_SEED to explore the variance.
 SEED = int(atai.env("OMEGA_FT_SEED") or 0)
@@ -89,51 +68,25 @@ def omega_files(split: str) -> list:
     return out
 
 
-def build_request(method: str, reference: str = "train") -> dict:
-    knn_cfg = atai.knn_config()
-    window = int(knn_cfg["window_size"])
-    if method == "head":
-        method_spec = {
+def build_request(split: str = "train") -> dict:
+    return {
+        "name": f"swat-omega-head-{split}-fine-tune",
+        "seed": SEED,
+        "model": "omega",
+        "method": {
+            "type": "head",
             "head": {
                 "hyperparameters": {"batch_size": 32, "n_epochs": 30},
                 "reader": {
-                    "window_size": window,
+                    "window_size": atai.WINDOW,
                     "step_size": 4,
                     "data_columns": get_data_columns(),
                 },
             },
-        }
-        # Labeled training set + validation/test set (required for omega).
-        train, val = omega_files(reference), omega_files("tune")
-    else:
-        # Same labeled train/val files as the head method — the two fine-tuning
-        # methods differ only in the classifier. Embedded densely (step 1) so KNN
-        # gets its largest possible reference set from the same data.
-        method_spec = {
-            "knn": {
-                "hyperparameters": {
-                    "batch_size": 32,
-                    "n_neighbors": knn_cfg["n_neighbors"],
-                    "metric": knn_cfg["metric"],
-                    "weights": knn_cfg["weights"],
-                    "normalize_embeddings": False,
-                },
-                "reader": {
-                    "window_size": window,
-                    "step_size": 1,
-                    "data_columns": get_data_columns(),
-                },
-            },
-        }
-        train, val = omega_files(reference), omega_files("tune")
-    method_spec["type"] = method
-    return {
-        "name": f"swat-omega-{method}-{reference}-fine-tune",
-        "seed": SEED,
-        "model": "omega",
-        "method": method_spec,
-        "training_files": train,
-        "validation_files": val,
+        },
+        # Labelled training files + the validation split (both required for omega).
+        "training_files": omega_files(split),
+        "validation_files": omega_files("tune"),
     }
 
 
@@ -146,32 +99,24 @@ def create_job(body: dict) -> dict:
 
 
 def main() -> None:
-    method, reference, extra = atai.parse_run(sys.argv[1:])
+    split, extra = atai.parse_split(sys.argv[1:])
     if extra:
         raise SystemExit(f"Unexpected arguments: {extra}")
-    run = atai.RUNS[(method, reference)]
-    body = build_request(method, reference)
-    reader = body["method"][method]["reader"]
+    run = atai.RUNS[split]
+    body = build_request(split)
+    reader = body["method"]["head"]["reader"]
 
-    title = (f"Omega Head Fine-Tune ({reference} split)" if method == "head"
-             else f"Omega KNN Fine-Tune (stored vectors from the {reference} split)")
     print("=" * 60)
-    print(f" {title} via /fine-tuning/jobs (SWaT: {', '.join(CLASSES)})")
+    print(f" Omega Head Fine-Tune ({split} split) via /fine-tuning/jobs (SWaT: {', '.join(CLASSES)})")
     print("=" * 60)
     print(f"  Endpoint: {atai.BASE}{FT}/jobs")
-    print(f"  Window:   {reader['window_size']} (shared KNN config) | seed: {SEED}")
-    if method == "knn":
-        hp = body["method"]["knn"]["hyperparameters"]
-        print(f"  KNN:      k={hp['n_neighbors']} {hp['metric']}/{hp['weights']}")
+    print(f"  Window:   {reader['window_size']} | seed: {SEED}")
     print(f"  Train:    {[f['file_id'] for f in body['training_files']]}")
     print(f"  Val:      {[f['file_id'] for f in body['validation_files']]}")
 
     try:
         job = create_job(body)
     except requests.HTTPError:
-        if method == "knn":
-            print("Hint: --method knn needs the `knn-fine-tuning-omega` pipeline "
-                  "(it may not be rolled out to this endpoint).")
         sys.exit(1)
     job_id = job["id"]
     print(f"  Job ID:   {job_id}   (fine_tuned_model resolves on success)")
@@ -191,19 +136,18 @@ def main() -> None:
     for c in sorted(checkpoints, key=lambda x: x.get("step", 0)):
         print(f"  - id={c.get('id')} step={c.get('step')} metrics={json.dumps(c.get('metrics'))}")
 
-    # Best = highest step (the head worker saves on each validation improvement;
-    # the knn worker saves a single checkpoint).
+    # Best = highest step: the head worker saves a checkpoint each time validation
+    # improves, so the latest one is the best on validation.
     best = max(checkpoints, key=lambda c: c.get("step", 0))
     checkpoint_id = best["id"]
     ckpt_file = run["ckpt"]
     with open(os.path.join(DATA_DIR, ckpt_file), "w") as f:
         f.write(checkpoint_id)
     print(f"\nSaved checkpoint id: {checkpoint_id} (step {best.get('step')}) to data/{ckpt_file}")
-    if method == "head":
-        with open(os.path.join(DATA_DIR, "finetune_window.txt"), "w") as f:
-            f.write(str(reader["window_size"]))
-        print(f"Trained at window {reader['window_size']} (saved to data/finetune_window.txt)")
-    print(f"Next: python 4_inference/create_inference_job.py {run['flags']}")
+    with open(os.path.join(DATA_DIR, "finetune_window.txt"), "w") as f:
+        f.write(str(reader["window_size"]))
+    print(f"Trained at window {reader['window_size']} (saved to data/finetune_window.txt)")
+    print(f"Next: python 4_inference/create_inference_job.py {run['flags']}".rstrip())
 
 
 if __name__ == "__main__":
