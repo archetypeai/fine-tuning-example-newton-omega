@@ -120,14 +120,6 @@ def make_payload(checkpoint_id: str, label: str) -> dict:
     return payload
 
 
-def create_job(payload: dict) -> dict:
-    resp = atai.post("/batch/jobs", payload)
-    if not resp.ok:
-        print(f"Job creation failed ({resp.status_code}): {resp.text}")
-        resp.raise_for_status()
-    return resp.json()
-
-
 def main() -> None:
     split, args = atai.parse_split(sys.argv[1:])
     run = atai.RUNS[split]
@@ -151,15 +143,18 @@ def main() -> None:
     print(f"  Checkpoint: {checkpoint_id}")
     print(f"  Inference:  {[f['file_id'] for f in INFERENCE_FILES]}")
 
-    job = create_job(make_payload(checkpoint_id, run["label"]))
+    try:
+        job = atai.post("/batch/jobs", make_payload(checkpoint_id, run["label"]))
+    except atai.ApiError as e:
+        sys.exit(f"Job creation failed: {e}")
     job_id = job["id"]
     print(f"  Job ID:     {job_id}")
     print(f"  Status:     {job['status']}")
 
-    status = atai.watch(f"/batch/jobs/{job_id}", TERMINAL_STATUSES, POLL_INTERVAL_SEC)
-    print(f"\nJob finished with status: {status}")
-    if status != "COMPLETED":
-        sys.exit(1)
+    job = atai.watch(f"/batch/jobs/{job_id}", TERMINAL_STATUSES, POLL_INTERVAL_SEC)
+    print(f"\nJob finished with status: {job.get('status')}, outcome: {job.get('outcome')}")
+    if not atai.succeeded(job):
+        sys.exit("The reason is in the events above.")
 
     filename = run["job"]
     job_id_path = os.path.join(DATA_DIR, filename)

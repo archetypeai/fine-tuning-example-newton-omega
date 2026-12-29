@@ -6,54 +6,23 @@ Usage:
     python 2_upload/upload_files.py                 # uploads all of data/subset/*.csv
     python 2_upload/upload_files.py path/to/a.csv   # uploads specific files
 
-Flow (per file):
-    1. POST /files/uploads/initiate               -> presigned part URLs
-    2. PUT each part to S3                        -> collect part tokens
-    3. POST /files/uploads/{id}/complete          -> finalize
-
-The uploaded filename becomes the file_id referenced by the job scripts.
+The uploaded filename becomes the file_id referenced by the job scripts. A name that is
+already there is skipped: sending it again would replace the stored copy, and a job still in the
+queue would fail to read it. To upload changed data, set FILE_SUFFIX.
 """
 
 import glob
 import os
+import shutil
 import sys
-
-import requests
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
+import atai  # noqa: E402  (shared client, base URL, pagination)
 DATA_DIR = str(atai.SUBSET_DIR)
 
-
-def initiate_upload(filename: str, file_size: int) -> dict | None:
-    resp = atai.post("/files/uploads/initiate",
-                     {"filename": filename, "file_type": "text/csv", "num_bytes": file_size})
-    # 409 = a file with this id already exists (platform file_ids are immutable).
-    # Treat as "already uploaded" so re-runs are idempotent.
-    if resp.status_code == 409:
-        return None
-    resp.raise_for_status()
-    return resp.json()
-
-
-def upload_part(url: str, data: bytes) -> str:
-    resp = requests.put(url, data=data, headers={"Content-Length": str(len(data))})
-    resp.raise_for_status()
-    return resp.headers.get("ETag", "").strip('"')
-
-
-def complete_upload(upload_id: str, parts: list) -> dict:
-    resp = atai.post(f"/files/uploads/{upload_id}/complete", {"parts": parts})
-    resp.raise_for_status()
-    return resp.json()
-
-
-def abort_upload(upload_id: str) -> None:
-    atai.post(f"/files/uploads/{upload_id}/abort")
-
-
-# Optional suffix appended to each file_id (before .csv). Lets you re-upload
-# changed data under fresh ids, since platform file_ids are immutable.
+# Optional suffix appended to each file_id (before .csv): uploads changed data under new
+# ids.
 FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
 
 
@@ -63,31 +32,16 @@ def to_file_id(filename: str) -> str:
     return filename
 
 
-def upload_file(file_path: str) -> None:
-    filename = to_file_id(os.path.basename(file_path))
-    file_size = os.path.getsize(file_path)
-    print(f"  {filename} ({file_size / 1024:.0f} KB) ... ", end="", flush=True)
-
-    init = initiate_upload(filename, file_size)
-    if init is None:
-        print("already uploaded, skipping")
-        return
-    upload_id = init["upload_id"]
-
-    completed_parts = []
-    try:
-        with open(file_path, "rb") as f:
-            for part in init["parts"]:
-                f.seek(part["offset"])
-                etag = upload_part(part["url"], f.read(part["length"]))
-                completed_parts.append({"part_number": part["part_number"], "part_token": etag})
-    except Exception as e:
-        print(f"FAILED: {e}")
-        abort_upload(upload_id)
-        raise
-
-    complete_upload(upload_id, completed_parts)
-    print(f"done (file_id={filename})")
+def upload_file(file_path: str) -> str:
+    name = to_file_id(os.path.basename(file_path))
+    if atai.uploaded(name):
+        print(f"  {name} ... already uploaded, skipped")
+        return name
+    print(f"  {name} ({os.path.getsize(file_path) / 1024:.0f} KB) ... ", end="", flush=True)
+    with tempfile.TemporaryDirectory() as d:  # the client names the file after its path
+        file_id = atai.client().files.local.upload(shutil.copyfile(file_path, os.path.join(d, name)))["file_id"]
+    print(f"done (file_id={file_id})")
+    return file_id
 
 
 def main() -> None:

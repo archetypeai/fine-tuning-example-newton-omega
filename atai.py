@@ -1,7 +1,9 @@
-"""Shared Archetype AI platform client for this example (platform API 2.0).
+"""Shared platform access for this example, on the official Archetype AI python client
+(https://github.com/archetypeai/python-client). The client uploads the files; it has no
+fine-tuning or batch methods yet, so those calls go through its requests_get /
+requests_post, which add the headers and the retries.
 
-Every path is relative to {root}/api: `/files/uploads/...`, `/fine-tuning/jobs/...`,
-`/batch/jobs/...`. ATAI_API_ENDPOINT may be the bare root, end in /api, or carry a
+Every path is relative to {root}/api: `/files`, `/fine-tuning/jobs/...`, `/batch/jobs/...`. ATAI_API_ENDPOINT may be the bare root, end in /api, or carry a
 legacy /v0.x suffix; all three resolve to the same base.
 
 Reads ATAI_API_KEY and ATAI_API_ENDPOINT from the environment, then from .env at the
@@ -11,13 +13,15 @@ hit the wrong environment.
 
 from __future__ import annotations
 
+import functools
+import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
 
-import requests
+from archetypeai import ApiError, ArchetypeAI
 
 REPO = Path(__file__).resolve().parent
 DATA_DIR = REPO / "data"
@@ -54,7 +58,6 @@ def api_base(endpoint: str) -> str:
 
 
 BASE = api_base(os.environ.get("ATAI_API_ENDPOINT", ""))
-AUTH = {"Authorization": f"Bearer {os.environ.get('ATAI_API_KEY', '')}"}
 
 
 # Window the head trains and infers at (128 won an earlier sweep on this data).
@@ -97,27 +100,31 @@ def env(key: str, default: str | None = None) -> str | None:
     return os.environ.get(key, default)
 
 
-def get(path: str, params: dict | None = None, attempts: int = 6) -> dict:
-    """GET {BASE}{path} as JSON, retrying transient 5xx and network errors."""
-    last = None
-    for i in range(attempts):
-        try:
-            r = requests.get(f"{BASE}{path}", headers=AUTH, params=params, timeout=30)
-            if r.status_code >= 500:
-                last = f"{r.status_code} {r.reason}"
-            else:
-                r.raise_for_status()
-                return r.json()
-        except requests.RequestException as e:
-            last = str(e)
-        time.sleep(min(5 * (i + 1), 30))
-    raise RuntimeError(f"GET {path} failed after {attempts} attempts: {last}")
+@functools.cache
+def client() -> ArchetypeAI:
+    key = os.environ.get("ATAI_API_KEY")
+    if not key or not os.environ.get("ATAI_API_ENDPOINT"):
+        raise SystemExit("Set ATAI_API_KEY and ATAI_API_ENDPOINT in .env (see .env.example)")
+    return ArchetypeAI(key, api_endpoint=BASE, client="agent_skills")
 
 
-def post(path: str, body: dict | None = None) -> requests.Response:
-    """POST once (creates are not idempotent). Returns the response unchecked."""
-    return requests.post(f"{BASE}{path}", headers={**AUTH, "Content-Type": "application/json"},
-                         json=body, timeout=60)
+def get(path: str, params: dict | None = None) -> dict:
+    return client().requests_get(f"{BASE}{path}", params=params or {})
+
+
+def post(path: str, body: dict) -> dict:
+    """POST once: a repeated create would start a second job, so it isn't marked idempotent."""
+    return client().requests_post(f"{BASE}{path}", data_payload=json.dumps(body),
+                                  additional_headers={"Content-Type": "application/json"})
+
+
+def uploaded(name: str) -> bool:
+    try:
+        return bool(client().files.get_metadata(file_id=name).get("is_valid"))
+    except ApiError as e:
+        if e.status_code == 404:
+            return False
+        raise
 
 
 def list_all(path: str, limit: int = 100) -> list:
@@ -140,32 +147,44 @@ def list_all(path: str, limit: int = 100) -> list:
 
 def fetch_ref(ref: str) -> str:
     """Download a batch output. A ref is a root path (`/api/files/fil_…/content`);
-    strip its /api so it isn't doubled on BASE. Absolute URLs are presigned."""
-    if ref.startswith("/"):
-        path = re.sub(r"^/(api|v[0-9]+(\.[0-9]+)*)(?=/)", "", ref)
-        r = requests.get(f"{BASE}{path}", headers=AUTH, timeout=120)
-    else:
-        r = requests.get(ref, timeout=120)
-    r.raise_for_status()
-    return r.text
+    strip its /api so it isn't doubled on BASE."""
+    return client().requests_download(BASE + ref.removeprefix("/api")).text
 
 
-def watch(path: str, terminal: set[str], interval: int = 15) -> str:
-    """Poll a job (batch or fine-tuning) and print new events until it ends."""
+def succeeded(job: dict) -> bool:
+    """COMPLETED only says the job ran; `outcome` says whether it worked."""
+    return job.get("status") in {"SUCCEEDED", "COMPLETED"} and job.get("outcome") in (None, "SUCCESS")
+
+
+def watch(path: str, terminal: set[str], interval: int = 15, feed: str = "events") -> dict:
+    """Poll a job and print new events until it ends; return the job.
+
+    Fine-tuning jobs: pass feed="logs". Their `events` leave out the worker's messages,
+    so a failed run shows only "exit=1" there; the reason is in `logs`.
+    """
     last = None
     seen: set = set()
     print("\nWatching job progress ...")
     while True:
-        status = get(path).get("status")
+        try:
+            job = get(path)
+            events = get(f"{path}/{feed}", {"limit": 100}).get("data") or []
+        except ApiError as e:
+            if e.status_code is not None and e.status_code < 500:
+                raise
+            print(f"  (platform unreachable, still watching: {e})")
+            time.sleep(interval)
+            continue
+        status = job.get("status")
         if status != last:
             print(f"[status] {status}")
             last = status
-        for e in reversed(get(f"{path}/events", {"limit": 50}).get("data") or []):
+        for e in reversed(events):
             key = e.get("id") or (e.get("created_at"), e.get("message"))
             if key not in seen:
                 seen.add(key)
                 print(f"  [event][{e.get('level', '')}] {e.get('event_type') or e.get('type', '')}: "
                       f"{e.get('message') or '-'}")
         if status in terminal:
-            return status
+            return job
         time.sleep(interval)

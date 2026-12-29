@@ -3,4 +3,4 @@ name = "fine-tuning-example-newton-omega"
 version = "0.1.0"
 description = "End-to-end Omega 1.5 head fine-tuning example on the Archetype AI platform (SWaT attack detection)"
 requires-python = ">=3.10"
-dependencies = ["requests>=2.31"]
+dependencies = ["archetypeai>=26.12.7.0"]
