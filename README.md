@@ -80,7 +80,7 @@ source .venv/bin/activate     # Windows: .venv\Scripts\activate
 # Option B — plain venv + pip
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install requests
+python -m pip install "archetypeai>=26.12.7.0"
 ```
 
 If your shell exports `ATAI_API_ENDPOINT` / `ATAI_API_KEY`, they take precedence over
@@ -246,8 +246,13 @@ There's no `fine_tuned_model` name to reference; you attach the checkpoint id di
   Direct Query and Inference APIs serve the base Omega, and no agent node loads a
   fine-tuned head (agents fit their own kNN / centroid / LOF heads).
 - `FILE_SUFFIX` (in `.env`) appends a tag to file ids so changed data can be uploaded
-  under new ids — a file id is the file name, and re-uploading an existing name is
+  under new ids — a file id is the file name, and an existing name is
   skipped.
+- The scripts run on the [official python client](https://github.com/archetypeai/python-client)
+  (`atai.py`), tagged `client="agent_skills"`. It has no fine-tuning or batch methods yet, so
+  those calls go through its `requests_get` / `requests_post`.
+- **If a fine-tune fails**, the reason is in `GET /fine-tuning/jobs/{id}/logs`, which
+  `create_fine_tune_job.py` prints while it watches. `/events` shows only `exit=1`.
 
 ## Licence
 

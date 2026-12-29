@@ -4,7 +4,7 @@ Fine-tune an Omega 1.5 classification head via the canonical fine-tuning API.
 
     POST /fine-tuning/jobs                 create the job (model="omega", method head)
     GET  /fine-tuning/jobs/{id}            status
-    GET  /fine-tuning/jobs/{id}/events|checkpoints
+    GET  /fine-tuning/jobs/{id}/logs|checkpoints
 
 The head is a small network trained on frozen Omega 1.5 embeddings of labelled CSVs
 (the encoder's weights never change). Backed by the `fine-tuning-omega` pipeline.
@@ -25,8 +25,6 @@ import json
 import os
 import sys
 
-import requests
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import atai  # noqa: E402  (shared 2.0 client: base URL, auth, pagination)
 
@@ -35,7 +33,7 @@ DATA_DIR = str(atai.DATA_DIR)
 SUBSET_DIR = str(atai.SUBSET_DIR)
 CLASSES = ("normal", "attack")
 
-# Must match FILE_SUFFIX used at upload time (platform file_ids are immutable).
+# Must match FILE_SUFFIX used at upload time.
 FILE_SUFFIX = atai.env("FILE_SUFFIX", "")
 # Optional reproducibility seed (Denis: omega results vary by seed; pin for repeatability).
 # Default seed 0: in a July 5-seed sweep it beat a few-shot KNN by the widest margin
@@ -46,7 +44,6 @@ SEED = int(atai.env("OMEGA_FT_SEED") or 0)
 POLL_INTERVAL_SEC = 15
 # Success is reported as SUCCEEDED or COMPLETED; accept both.
 TERMINAL = {"SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED", "CANCELED", "STOPPED"}
-SUCCESS = {"SUCCEEDED", "COMPLETED"}
 
 
 def get_data_columns() -> list:
@@ -90,14 +87,6 @@ def build_request(split: str = "train") -> dict:
     }
 
 
-def create_job(body: dict) -> dict:
-    r = atai.post(f"{FT}/jobs", body)
-    if not r.ok:
-        print(f"Job creation failed ({r.status_code}): {r.text}")
-        r.raise_for_status()
-    return r.json()
-
-
 def main() -> None:
     split, extra = atai.parse_split(sys.argv[1:])
     if extra:
@@ -115,19 +104,19 @@ def main() -> None:
     print(f"  Val:      {[f['file_id'] for f in body['validation_files']]}")
 
     try:
-        job = create_job(body)
-    except requests.HTTPError:
-        sys.exit(1)
+        job = atai.post(f"{FT}/jobs", body)
+    except atai.ApiError as e:
+        sys.exit(f"Job creation failed: {e}")
     job_id = job["id"]
     print(f"  Job ID:   {job_id}")
     print(f"  Status:   {job.get('status')}")
     # The request can't choose an Omega version: the platform uses its default.
     print(f"  Base:     {job.get('base_model_tag') or '?'} ({job.get('base_model_id') or '?'})")
 
-    status = atai.watch(f"{FT}/jobs/{job_id}", TERMINAL, POLL_INTERVAL_SEC)
-    print(f"\nJob finished with status: {status}")
-    if status not in SUCCESS:
-        sys.exit(1)
+    job = atai.watch(f"{FT}/jobs/{job_id}", TERMINAL, POLL_INTERVAL_SEC, feed="logs")
+    print(f"\nJob finished with status: {job.get('status')}, outcome: {job.get('outcome')}")
+    if not atai.succeeded(job):
+        sys.exit("The reason is in the events above.")
 
     checkpoints = atai.list_all(f"{FT}/jobs/{job_id}/checkpoints")
     if not checkpoints:
